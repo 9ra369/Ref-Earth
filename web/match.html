@@ -1,0 +1,761 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RefEarth カメラ合わせ</title>
+<meta name="claude:search" content="A reference-photo viewer for 3D modeling: pick street-level photos around a landmark on a plan map, overlay the model's wireframe on each photo and nudge the camera until they line up. Selected photos and notes on what is wrong with the model can be copied out as JSON or code. A small map in the corner always shows where the camera stands, drawn from loaded GeoJSON map data. Works like a photogrammetry camera-matching tool.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0e1116);--ink:light-dark(#111418,#e9edf2);--mute:light-dark(#5d6670,#9aa4ae);--line:light-dark(#e3e6ea,#262c34);--panel:light-dark(#f6f7f9,#151a21);--red:#e6261f;--blue:#0a5cff;--amber:#ffb400;--green:#00a05a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Figtree,"Hiragino Sans","Noto Sans JP",system-ui,sans-serif;overflow-x:clip}
+h1,h2{margin:0;line-height:1.1}h2{font-size:14px;font-weight:800;margin-bottom:8px}
+button,.btn,input,select,textarea{font:inherit;color:inherit}
+button,.btn{min-height:40px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--bg);cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-weight:600}
+button:hover,.btn:hover{border-color:var(--ink)}button.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button:focus-visible,.btn:focus-within,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--blue);outline-offset:1px}
+input[type=number],input[type=date],select,textarea{font-size:16px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);width:100%}
+.mute{color:var(--mute)}.small{font-size:13px}[hidden]{display:none!important}
+#probe{position:absolute;width:0;height:0;overflow:hidden}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+claude-header,.top{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:12px 16px;border-bottom:4px solid var(--ink)}
+.top h1{font-size:24px;font-weight:800;margin-right:auto}.top h1 span{font-weight:400;color:var(--mute);font-size:15px;margin-left:8px}
+.btn input{display:none}
+</style>
+<claude-header class="top">
+  <h1>RefEarth<span>写真とモデルのカメラ合わせ</span></h1>
+  <label class="btn" title="ai_build の export_wire() で書き出した wire.json">モデル<input id="fModel" type="file" accept=".json"></label>
+  <label class="btn" title="tools/mapillary_fetch.py が書いた candidates.json と写真（.jpg）をまとめて">候補と写真<input id="fCand" type="file" accept=".json,image/*" multiple></label>
+  <label class="btn" title="建物・道路などの GeoJSON（tools/osm_fetch.py で作れる）">地図<input id="fGis" type="file" accept=".geojson,.json"></label>
+  <button id="bSample">サンプルに戻す</button>
+</claude-header>
+
+<style>
+.app{display:grid;grid-template-columns:300px minmax(0,1fr) 300px;gap:16px;padding:16px;max-width:1680px;margin:0 auto}
+.col{display:flex;flex-direction:column;gap:14px}
+.card{background:var(--panel);border-radius:12px;padding:12px}
+@media(max-width:1180px){.app{grid-template-columns:300px minmax(0,1fr)}.right{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}}
+@media(max-width:760px){.app{grid-template-columns:minmax(0,1fr)}.center{order:-1}}
+#plan{width:100%;aspect-ratio:1;display:block;border-radius:8px;background:var(--bg);cursor:crosshair;touch-action:none}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:6px}.legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:-1px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}.grid2 label{font-size:13px;color:var(--mute)}
+.chk{display:flex;align-items:center;gap:8px;min-height:40px;font-size:14px}.chk input{width:20px;height:20px}
+#list{max-height:340px;overflow:auto;margin:0;padding:0;list-style:none;border-top:1px solid var(--line)}
+#list li{display:grid;grid-template-columns:14px 1fr auto;gap:8px;align-items:center;padding:7px 4px;border-bottom:1px solid var(--line);cursor:pointer;font-size:13px}
+#list li[aria-selected=true]{background:light-dark(#fff0ef,#2a1514)}
+#list .dot{width:10px;height:10px;border-radius:50%}
+</style>
+<span id="probe" aria-hidden="true"></span>
+<main class="app">
+<section class="col left">
+  <div class="card">
+    <h2>どこから撮った写真か</h2>
+    <canvas id="plan" width="600" height="600" aria-label="対象の周りのカメラ位置（上が北）"></canvas>
+    <div class="legend small mute"><span><i style="background:var(--amber)"></i>候補</span><span><i style="background:var(--blue)"></i>採用</span><span><i style="background:var(--green)"></i>調整済み</span><span><i style="background:var(--red)"></i>表示中</span><span><i style="background:transparent;border:2px solid var(--red)"></i>Mapillaryの元の位置</span></div>
+  </div>
+  <div class="card">
+    <h2>候補をしぼる</h2>
+    <div class="grid2">
+      <div><label for="dMin">最短距離 m</label><input id="dMin" type="number" value="150" step="50"></div>
+      <div><label for="dMax">最長距離 m</label><input id="dMax" type="number" value="1500" step="50"></div>
+      <div><label for="since">撮影日 以降</label><input id="since" type="date"></div>
+      <div><label for="sectors">自動選択の方位数</label><select id="sectors"><option>4</option><option selected>8</option><option>12</option></select></div>
+    </div>
+    <label class="chk"><input id="pano" type="checkbox">360°写真も表示</label>
+    <button id="bAuto" style="width:100%">方位ごとに1枚ずつ自動で採用</button>
+  </div>
+  <div class="card">
+    <h2 id="listTitle">候補</h2>
+    <ul id="list"></ul>
+  </div>
+</section>
+
+<style>
+.center{gap:12px}
+.info{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:baseline}.info b{font-size:20px;font-weight:800}
+.stage{position:relative;background:#0b0d10;border-radius:12px;overflow:hidden}
+#photo{display:block;width:100%;height:auto;cursor:grab;touch-action:none}#photo.drag{cursor:grabbing}
+.badge{position:absolute;left:10px;top:10px;background:#000a;color:#fff;font-size:12px;padding:3px 8px;border-radius:6px}
+.mini{position:absolute;right:10px;top:10px;width:min(36%,230px);background:light-dark(#fffffff0,#0e1116f0);border-radius:10px;box-shadow:0 2px 10px #0005;overflow:hidden}
+.mini canvas{display:block;width:100%;aspect-ratio:1}
+.mini p{margin:0;padding:4px 8px 6px;font-size:12px;line-height:1.35;font-variant-numeric:tabular-nums}
+.mini .z{position:absolute;right:6px;top:6px;display:flex;flex-direction:column;gap:4px}
+.mini .z button{min-height:30px;width:30px;padding:0;justify-content:center;font-size:16px;background:light-dark(#fff,#151a21)}
+.err{position:absolute;right:10px;bottom:10px;background:#000a;color:#fff;font-size:12px;padding:3px 8px;border-radius:6px}
+.sliders{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:4px 18px}
+.sl{display:grid;grid-template-columns:5.2em 1fr 4.4em;align-items:center;gap:8px;min-height:40px;font-size:13px}
+.sl input{width:100%;accent-color:var(--red);height:28px}.sl output{text-align:right;font-variant-numeric:tabular-nums}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+kbd{font:12px Figtree,sans-serif;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 5px}
+</style>
+<section class="col center">
+  <div class="info"><b id="cTitle">—</b><span id="cMeta" class="mute small"></span><a id="cLink" class="small" href="#" hidden>Mapillaryで開く</a></div>
+  <div class="stage">
+    <canvas id="photo" width="1200" height="800" aria-label="写真とモデルの線画の重ね合わせ"></canvas>
+    <span id="badge" class="badge" hidden></span><span id="truth" class="err" hidden></span>
+    <div class="mini" aria-label="カメラの位置（地図、上が北）">
+      <canvas id="mini" width="460" height="460"></canvas>
+      <div class="z"><button id="zIn" aria-label="拡大">＋</button><button id="zOut" aria-label="縮小">−</button></div>
+      <p id="miniTxt"></p>
+    </div>
+  </div>
+  <p id="sampleNote" class="small mute" style="margin:0">サンプル：合成した画像・候補・架空の地図で動いています（モデルはエッフェル塔の初稿の線画）。自分のデータは上の「モデル」「候補と写真」「地図」から。</p>
+  <p id="gisNote" class="small mute" style="margin:0" hidden></p>
+  <div class="card">
+    <div class="sliders" id="sliders"></div>
+    <div class="row" style="margin-top:8px">
+      <button id="bReset">Mapillaryの値に戻す</button>
+      <button id="bPick" class="primary">この写真を採用</button>
+      <span class="small mute">写真の上で <kbd>ドラッグ</kbd> 向き・上下　<kbd>Shift</kbd>+ドラッグ 位置　<kbd>ホイール</kbd> 画角　<kbd>←→↑↓</kbd> 微調整</span>
+    </div>
+  </div>
+</section>
+
+<style>
+.right .card{display:flex;flex-direction:column;gap:8px}
+#picked{display:grid;grid-template-columns:repeat(auto-fill,minmax(80px,1fr));gap:6px}
+#picked button{padding:0;min-height:0;display:block;border-radius:6px;overflow:hidden;position:relative;border:2px solid transparent}
+#picked button[aria-current=true]{border-color:var(--red)}
+#picked canvas{display:block;width:100%;aspect-ratio:3/2;object-fit:cover}
+#picked span{position:absolute;left:3px;bottom:3px;font-size:11px;background:#000a;color:#fff;padding:0 4px;border-radius:3px}
+#issues{margin:0;padding:0;list-style:none;font-size:13px}#issues li{padding:6px 0;border-bottom:1px solid var(--line);display:flex;gap:6px;align-items:start}
+#issues li span{flex:1}#issues button{min-height:28px;padding:0 8px;font-size:12px}
+textarea{min-height:64px;resize:vertical}
+pre{margin:0;max-height:160px;overflow:auto;font-size:11px;background:var(--bg);border-radius:6px;padding:8px;border:1px solid var(--line)}
+</style>
+<section class="col right">
+  <div class="card">
+    <h2>モデルの置き方</h2>
+    <div class="grid2">
+      <div><label class="small mute" for="pLat">原点の緯度</label><input id="pLat" type="number" step="0.00001"></div>
+      <div><label class="small mute" for="pLon">原点の経度</label><input id="pLon" type="number" step="0.00001"></div>
+      <div><label class="small mute" for="pRot">向き（北から時計回り°）</label><input id="pRot" type="number" step="0.5"></div>
+      <div><label class="small mute" for="pY">地面の高さ m</label><input id="pY" type="number" step="0.5" value="0"></div>
+    </div>
+  </div>
+  <div class="card">
+    <h2 id="pickedTitle">採用した写真</h2>
+    <div id="picked"></div>
+  </div>
+  <div class="card">
+    <h2>モデルへの指摘</h2>
+    <label class="small mute" for="iTarget">どこが</label><select id="iTarget"></select>
+    <label class="small mute" for="iText">どう違うか（今見ている写真が根拠として付きます）</label>
+    <textarea id="iText" placeholder="例：2階の床が写真より5mほど低い"></textarea>
+    <button id="bIssue">指摘を追加</button>
+    <ul id="issues"></ul>
+  </div>
+  <div class="card">
+    <h2>書き出す</h2>
+    <div class="row"><button id="bCopyRefs">refs.json をコピー</button><button id="bSaveRefs" hidden>保存</button></div>
+    <div class="row"><button id="bCopyCode">指摘のコードをコピー</button></div>
+    <pre id="out"></pre>
+    <p class="small mute" style="margin:0">refs.json は <code>refs("refs.json")</code>、指摘のコードは harness でそのまま実行できます。Mapillaryの写真は CC BY-SA 4.0。</p>
+  </div>
+</section>
+</main>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const D2R = Math.PI / 180;
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+// ---------------------------------------------------------------- 状態
+const S = {model: null, cands: [], sel: null, poses: {}, picked: [], issues: [], sample: true,
+  place: {lat: 0, lon: 0, rot: 0, y: 0}, filt: {min: 150, max: 1500, since: "", pano: false}};
+const imgs = {};          // id -> 画像（読み込んだ写真 / サンプルの合成画像）
+let world = null;         // モデルの線をワールド座標にした Float32Array（6 数 / 本）
+let gis = null, gisWorld = [];   // 地図（GeoJSON）と、それをワールド座標にしたもの [{kind, pts:[x,z,...], closed}]
+let miniZoom = 1;
+let downloads = null;
+
+// ---------------------------------------------------------------- 座標
+// ワールド: x = 東, y = 上, z = 南（m）。原点 = モデルの原点
+function enu(lat, lon) {
+  const p = S.place;
+  return [(lon - p.lon) * Math.cos(p.lat * D2R) * 111320, -(lat - p.lat) * 110540];
+}
+function latlon(x, z) {
+  const p = S.place;
+  return [p.lat - z / 110540, p.lon + x / (Math.cos(p.lat * D2R) * 111320)];
+}
+function rebuildWorld() {
+  if (!S.model) { world = null; return; }
+  const L = S.model.lines, a = S.place.rot * D2R, c = Math.cos(a), s = Math.sin(a), y0 = S.place.y;
+  world = new Float32Array(L.length * 6);
+  L.forEach((l, i) => {
+    for (const k of [0, 3]) {
+      const x = l[k], y = l[k + 1], z = l[k + 2];
+      world[i * 6 + k] = x * c - z * s; world[i * 6 + k + 1] = y + y0; world[i * 6 + k + 2] = x * s + z * c;
+    }
+  });
+}
+function basePose(c) {
+  const [x, z] = enu(c.lat, c.lon);
+  return {x, z, y: 1.6, heading: c.heading, pitch: c.pitch || 0, roll: 0, fov: c.fov || 60};
+}
+function pose(c) { return S.poses[c.id] || basePose(c); }
+function adjusted(c) { return !!S.poses[c.id]; }
+
+function camera(p, W, H) {
+  const h = p.heading * D2R, t = p.pitch * D2R, r = p.roll * D2R;
+  const f = [Math.sin(h) * Math.cos(t), Math.sin(t), -Math.cos(h) * Math.cos(t)];
+  const r0 = [Math.cos(h), 0, Math.sin(h)];
+  const u0 = [r0[1] * f[2] - r0[2] * f[1], r0[2] * f[0] - r0[0] * f[2], r0[0] * f[1] - r0[1] * f[0]];
+  const R = r0.map((v, i) => v * Math.cos(r) + u0[i] * Math.sin(r));
+  const U = u0.map((v, i) => v * Math.cos(r) - r0[i] * Math.sin(r));
+  return {o: [p.x, p.y, p.z], f, R, U, W, H, fx: (W / 2) / Math.tan(p.fov * D2R / 2)};
+}
+// 線分をカメラで写す → [x0, y0, x1, y1] か null
+function projSeg(cam, ax, ay, az, bx, by, bz) {
+  const o = cam.o, near = 1;
+  let A = [ax - o[0], ay - o[1], az - o[2]], B = [bx - o[0], by - o[1], bz - o[2]];
+  const dz = v => v[0] * cam.f[0] + v[1] * cam.f[1] + v[2] * cam.f[2];
+  let za = dz(A), zb = dz(B);
+  if (za < near && zb < near) return null;
+  if (za < near) { const t = (near - za) / (zb - za); A = A.map((v, i) => v + (B[i] - v) * t); za = near; }
+  if (zb < near) { const t = (near - zb) / (za - zb); B = B.map((v, i) => v + (A[i] - v) * t); zb = near; }
+  const sx = (v, z) => cam.W / 2 + (v[0] * cam.R[0] + v[1] * cam.R[1] + v[2] * cam.R[2]) / z * cam.fx;
+  const sy = (v, z) => cam.H / 2 - (v[0] * cam.U[0] + v[1] * cam.U[1] + v[2] * cam.U[2]) / z * cam.fx;
+  return [sx(A, za), sy(A, za), sx(B, zb), sy(B, zb)];
+}
+function drawWire(ctx, cam, color, width, alpha) {
+  if (!world) return;
+  ctx.save(); ctx.globalAlpha = alpha; ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = "round";
+  ctx.beginPath();
+  for (let i = 0; i < world.length; i += 6) {
+    const s = projSeg(cam, world[i], world[i + 1], world[i + 2], world[i + 3], world[i + 4], world[i + 5]);
+    if (s) { ctx.moveTo(s[0], s[1]); ctx.lineTo(s[2], s[3]); }
+  }
+  ctx.stroke(); ctx.restore();
+}
+
+// ---------------------------------------------------------------- 地図（GeoJSON）
+function kindOf(pr) {
+  pr = pr || {};
+  if (pr.building || pr["building:part"]) return "building";
+  if (pr.natural === "water" || pr.waterway || pr.water) return "water";
+  if (pr.leisure === "park" || pr.landuse === "grass" || pr.leisure === "garden") return "park";
+  if (pr.highway) return /motorway|trunk|primary|secondary/.test(pr.highway) ? "road1" : "road";
+  if (pr.railway) return "rail";
+  return "other";
+}
+function rebuildGis() {
+  gisWorld = [];
+  if (!gis) return;
+  const push = (ring, kind, closed) => {
+    const pts = new Float32Array(ring.length * 2);
+    ring.forEach((c, i) => { const [x, z] = enu(c[1], c[0]); pts[i * 2] = x; pts[i * 2 + 1] = z; });
+    gisWorld.push({kind, pts, closed});
+  };
+  for (const f of gis.features || []) {
+    const g = f && f.geometry; if (!g) continue;
+    const k = kindOf(f.properties);
+    if (g.type === "Polygon") g.coordinates.forEach(r => push(r, k, true));
+    else if (g.type === "MultiPolygon") g.coordinates.forEach(p => p.forEach(r => push(r, k, true)));
+    else if (g.type === "LineString") push(g.coordinates, k, false);
+    else if (g.type === "MultiLineString") g.coordinates.forEach(l => push(l, k, false));
+  }
+  const order = {park: 0, water: 1, building: 2, other: 3, rail: 4, road: 5, road1: 6};
+  gisWorld.sort((a, b) => order[a.kind] - order[b.kind]);
+}
+const GIS_STYLE = {
+  building: {fill: "light-dark(#d9d4cc,#3a3631)", line: "light-dark(#bdb6aa,#4a453f)", w: 0.6},
+  water: {fill: "light-dark(#b9d6ee,#1d3a52)", line: "light-dark(#8fbadd,#2b5274)", w: 1.5},
+  park: {fill: "light-dark(#d4e6c8,#22351f)", line: null, w: 0},
+  road: {fill: null, line: "light-dark(#c9cdd2,#3b424b)", w: 1.6},
+  road1: {fill: null, line: "light-dark(#f2c46b,#8a6a2a)", w: 2.6},
+  rail: {fill: null, line: "light-dark(#9aa0a6,#5b636c)", w: 1.2},
+  other: {fill: null, line: "light-dark(#c9cdd2,#3b424b)", w: 0.8},
+};
+const styleCache = {};
+function gisColor(v) { return v && (styleCache[v] ??= cssColorOf(v)); }
+// P = ワールド (x, z) → キャンバス座標。scale = px/m（線幅の調整用）
+function drawGis(g, P, scale, view) {
+  for (const it of gisWorld) {
+    const st = GIS_STYLE[it.kind], pts = it.pts;
+    if (view) {   // 画面外の要素は描かない
+      let inside = false;
+      for (let i = 0; i < pts.length && !inside; i += 2) { const [x, y] = P(pts[i], pts[i + 1]); inside = x > -50 && y > -50 && x < view && y < view; }
+      if (!inside) continue;
+    }
+    g.beginPath();
+    for (let i = 0; i < pts.length; i += 2) { const [x, y] = P(pts[i], pts[i + 1]); i ? g.lineTo(x, y) : g.moveTo(x, y); }
+    if (it.closed && st.fill) { g.closePath(); g.fillStyle = gisColor(st.fill); g.fill(); }
+    if (st.line) { g.strokeStyle = gisColor(st.line); g.lineWidth = Math.max(0.5, st.w * Math.min(2, Math.max(0.6, scale * 2))); g.stroke(); }
+  }
+}
+function setGis(d, note) {
+  gis = d; rebuildGis();
+  const n = (d.features || []).length;
+  $("gisNote").hidden = !n;
+  $("gisNote").textContent = note || `地図：${n} 件の要素` + (d.attribution ? `（${d.attribution}）` : "");
+}
+function sampleGis() {   // 架空の地図：対象を中心に少し傾いた街区と川、公園
+  const feats = [], r = rng(11), a = 28 * D2R, c = Math.cos(a), s = Math.sin(a);
+  const ll = (u, v) => { const [lat, lon] = latlon(u * c - v * s, u * s + v * c); return [lon, lat]; };
+  for (let i = -9; i <= 9; i++) {
+    feats.push({properties: {highway: i % 4 ? "residential" : "primary"}, geometry: {type: "LineString", coordinates: [ll(i * 150, -1500), ll(i * 150, 1500)]}});
+    feats.push({properties: {highway: i % 4 ? "residential" : "primary"}, geometry: {type: "LineString", coordinates: [ll(-1500, i * 150), ll(1500, i * 150)]}});
+  }
+  for (let i = -9; i < 9; i++) for (let j = -9; j < 9; j++) {
+    const u0 = i * 150, v0 = j * 150;
+    if (Math.abs(u0 + 75) < 260 && Math.abs(v0 + 75) < 500) continue;           // 対象のまわりは公園
+    if (v0 > 600 && v0 < 900) continue;                                         // 川
+    for (let k = 0; k < 4; k++) {
+      const du = 18 + (k % 2) * 62 + r() * 6, dv = 18 + (k >> 1) * 62 + r() * 6, w = 40 + r() * 10, h = 40 + r() * 10;
+      feats.push({properties: {building: "yes"}, geometry: {type: "Polygon", coordinates: [[ll(u0 + du, v0 + dv), ll(u0 + du + w, v0 + dv), ll(u0 + du + w, v0 + dv + h), ll(u0 + du, v0 + dv + h), ll(u0 + du, v0 + dv)]]}});
+    }
+  }
+  feats.push({properties: {leisure: "park"}, geometry: {type: "Polygon", coordinates: [[ll(-260, -500), ll(260, -500), ll(260, 500), ll(-260, 500), ll(-260, -500)]]}});
+  feats.push({properties: {natural: "water"}, geometry: {type: "Polygon", coordinates: [[ll(-1500, 610), ll(1500, 610), ll(1500, 890), ll(-1500, 890), ll(-1500, 610)]]}});
+  return {type: "FeatureCollection", features: feats};
+}
+
+// ---------------------------------------------------------------- ミニマップ（写真の右上、常に表示）
+const mini = $("mini");
+function drawMini() {
+  const g = mini.getContext("2d"), W = mini.width, c = cur();
+  g.fillStyle = cssColor("--bg"); g.fillRect(0, 0, W, W);
+  if (!c) { $("miniTxt").textContent = ""; return; }
+  const p = pose(c), b = basePose(c), d = Math.hypot(p.x, p.z);
+  // カメラと対象の両方が入るように：中心は2点の間、半径は距離の 0.65 倍 + 余白
+  const cx = p.x / 2, cz = p.z / 2, R = Math.max(120, d * 0.65 + 60) / miniZoom, sc = (W / 2) / R;
+  const P = (x, z) => [W / 2 + (x - cx) * sc, W / 2 + (z - cz) * sc];
+  drawGis(g, P, sc, W);
+  if (world) {
+    g.strokeStyle = "#8a6a4f"; g.lineWidth = 1; g.beginPath();
+    for (let i = 0; i < world.length; i += 6) { g.moveTo(...P(world[i], world[i + 2])); g.lineTo(...P(world[i + 3], world[i + 5])); }
+    g.stroke();
+  }
+  const [px, py] = P(p.x, p.z), [tx, ty] = P(0, 0), L = d * 1.3 * sc;
+  g.fillStyle = "rgba(230,38,31,0.16)"; g.beginPath(); g.moveTo(px, py);   // 画角
+  for (const s of [-1, 1]) { const a = (p.heading + s * p.fov / 2) * D2R; g.lineTo(px + Math.sin(a) * L, py - Math.cos(a) * L); }
+  g.fill();
+  g.setLineDash([6, 6]); g.strokeStyle = cssColor("--mute"); g.lineWidth = 1.5;   // 対象への線
+  g.beginPath(); g.moveTo(px, py); g.lineTo(tx, ty); g.stroke(); g.setLineDash([]);
+  const [bx, by] = P(b.x, b.z);                                                    // Mapillaryの元の位置
+  if (Math.hypot(bx - px, by - py) > 2) {
+    g.strokeStyle = "#e6261f"; g.lineWidth = 2; g.beginPath(); g.arc(bx, by, 7, 0, 7); g.stroke();
+    g.beginPath(); g.moveTo(bx, by); g.lineTo(px, py); g.stroke();
+  }
+  g.fillStyle = "#e6261f"; g.beginPath(); g.arc(px, py, 8, 0, 7); g.fill();
+  g.strokeStyle = "#fff"; g.lineWidth = 2; g.stroke();
+  g.fillStyle = cssColor("--ink"); g.beginPath(); g.arc(tx, ty, 5, 0, 7); g.fill();
+  g.font = "800 22px Figtree, sans-serif"; g.fillText("N", 14, 30);                // 北
+  g.beginPath(); g.moveTo(21, 36); g.lineTo(14, 50); g.lineTo(28, 50); g.fill();
+  const bar = [50, 100, 200, 500, 1000].find(v => v * sc > W * 0.18) || 1000;      // 縮尺
+  g.fillRect(14, W - 22, bar * sc, 5); g.font = "18px Figtree, sans-serif"; g.fillText(bar + " m", 14, W - 30);
+  const [lat, lon] = latlon(p.x, p.z), moved = Math.hypot(p.x - b.x, p.z - b.z);
+  $("miniTxt").textContent = `${lat.toFixed(6)}, ${lon.toFixed(6)}　${Math.round(d)}m・${dirName(info(c).az)}から` +
+    (moved >= 0.5 ? `\n元の位置から ${moved.toFixed(1)}m 移動` : "") + (gisWorld.length ? "" : "\n地図なし（GeoJSONを読み込むと表示）");
+  $("miniTxt").style.whiteSpace = "pre-line";
+}
+$("zIn").onclick = () => { miniZoom = Math.min(16, miniZoom * 1.6); drawMini(); };
+$("zOut").onclick = () => { miniZoom = Math.max(0.25, miniZoom / 1.6); drawMini(); };
+
+// ---------------------------------------------------------------- サンプル（合成画像）
+function rng(seed) { return () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296; }
+function makeSample() {
+  const r = rng(7), out = [], H = S.model ? S.model.height : 300;
+  for (let i = 0; i < 26; i++) {
+    const az = i * (360 / 26) + (r() - 0.5) * 8, d = 650 + r() * 900;
+    const x = Math.sin(az * D2R) * d, z = -Math.cos(az * D2R) * d;
+    const toT = (Math.atan2(-x, z) / D2R + 360) % 360;      // カメラ → 対象の方位
+    const truth = {x, z, y: 1.6, heading: toT + (r() - 0.5) * 18, pitch: 6 + r() * 8, roll: (r() - 0.5) * 2, fov: 52 + r() * 18};
+    const [lat, lon] = latlon(x + (r() - 0.5) * 20, z + (r() - 0.5) * 20);   // GPS の誤差
+    const year = 2019 + Math.floor(r() * 7), mon = 1 + Math.floor(r() * 12);
+    out.push({id: "S" + (1000 + i), lat, lon, heading: +(truth.heading + (r() - 0.5) * 6).toFixed(2),
+      fov: +(truth.fov + (r() - 0.5) * 8).toFixed(1), pitch: 0, camera_type: i % 9 === 4 ? "spherical" : "perspective",
+      captured_at: `${year}-${String(mon).padStart(2, "0")}-15`, width: 1200, height: 800, source: "sample", truth});
+  }
+  return out.filter(c => Math.hypot(...enu(c.lat, c.lon)) * Math.tan(c.fov * D2R / 3) > H * 0.4);
+}
+function sampleImage(c) {
+  const W = 1200, H = 800, cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+  const g = cv.getContext("2d"), cam = camera(c.truth, W, H);
+  const hz = H / 2 + Math.tan(c.truth.pitch * D2R) * cam.fx;          // 地平線
+  const sky = g.createLinearGradient(0, 0, 0, hz);
+  sky.addColorStop(0, "#7fa9d6"); sky.addColorStop(1, "#e6edf2");
+  g.fillStyle = sky; g.fillRect(0, 0, W, H);
+  g.fillStyle = "#9aa58c"; g.fillRect(0, hz, W, H - hz);
+  const r = rng(parseInt(c.id.slice(1)));
+  g.fillStyle = "#5f7151";                                              // 並木
+  for (let k = 0; k < 40; k++) { const x = r() * W, rad = 14 + r() * 40; g.beginPath(); g.ellipse(x, hz - rad * 0.4, rad, rad * 0.8, 0, 0, 7); g.fill(); }
+  g.filter = "blur(0.7px)";
+  drawWire(g, cam, "#3d2f24", 1.3, 0.9);
+  g.filter = "none";
+  return cv;
+}
+
+// ---------------------------------------------------------------- 読み込み
+async function loadSample() {
+  try {
+    const res = await fetch("sample_wire.json");
+    setModel(await res.json());
+  } catch (e) { setModel({lines: [], parts: [], objects: [], height: 300, origin: {lat: 48.85826, lon: 2.2945}}); }
+  S.sample = true; S.cands = makeSample(); S.picked = []; S.issues = []; S.poses = {};
+  setGis(sampleGis(), "地図：架空のサンプル");
+  for (const k in imgs) delete imgs[k];
+  restoreLocal();
+  S.sel = S.cands[0]?.id || null;
+  renderAll();
+}
+function setModel(m) {
+  S.model = m;
+  if (m.origin) Object.assign(S.place, {lat: m.origin.lat, lon: m.origin.lon});
+  S.place.rot = m.rot || 0;
+  ["pLat", "pLon", "pRot", "pY"].forEach((id, i) => $(id).value = [S.place.lat, S.place.lon, S.place.rot, S.place.y][i]);
+  const objs = ["*"].concat(m.objects || m.parts || []);
+  $("iTarget").innerHTML = objs.map(o => `<option>${esc(o)}</option>`).join("");
+  rebuildWorld(); rebuildGis();
+}
+async function readJSON(file) { return JSON.parse(await file.text()); }
+$("fModel").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try { setModel(await readJSON(f)); renderAll(); } catch (err) { flash("モデルを読めません: " + err.message); }
+  e.target.value = "";
+};
+$("fCand").onchange = e => { loadFiles([...e.target.files]); e.target.value = ""; };
+$("fGis").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try { const d = await readJSON(f); if (d.type !== "FeatureCollection") throw new Error("GeoJSON の FeatureCollection ではありません"); setGis(d); renderAll(); }
+  catch (err) { flash("地図を読めません: " + err.message); }
+  e.target.value = "";
+};
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", e => { e.preventDefault(); loadFiles([...e.dataTransfer.files]); });
+async function loadFiles(files) {
+  for (const f of files.filter(f => /\.(geo)?json$/i.test(f.name))) {
+    try {
+      const d = await readJSON(f);
+      if (d.lines) setModel(d);
+      if (d.type === "FeatureCollection") setGis(d);
+      if (d.candidates) {
+        if (S.sample) { S.sample = false; S.poses = {}; S.picked = []; S.issues = []; for (const k in imgs) delete imgs[k]; }
+        S.cands = d.candidates;
+        if (d.target && !S.model?.origin) { Object.assign(S.place, {lat: d.target.lat, lon: d.target.lon}); $("pLat").value = d.target.lat; $("pLon").value = d.target.lon; rebuildWorld(); rebuildGis(); }
+        restoreLocal();
+        S.sel = S.cands[0]?.id || null;
+      }
+    } catch (err) { flash(`${f.name} を読めません: ${err.message}`); }
+  }
+  for (const f of files.filter(f => f.type.startsWith("image/"))) {
+    const id = f.name.replace(/\.[^.]+$/, "");
+    const im = new Image(); im.onload = () => renderAll(); im.src = URL.createObjectURL(f);
+    imgs[id] = im;
+  }
+  renderAll();
+}
+function flash(msg) { $("badge").hidden = false; $("badge").textContent = msg; }
+
+// ---------------------------------------------------------------- 絞り込み
+function info(c) {
+  const [x, z] = enu(c.lat, c.lon), dist = Math.hypot(x, z);
+  const az = (Math.atan2(x, -z) / D2R + 360) % 360;          // 対象から見たカメラの方位
+  const toT = (az + 180) % 360, off = Math.abs(((c.heading - toT) + 540) % 360 - 180);
+  return {x, z, dist, az, off};
+}
+function visible(c) {
+  const f = S.filt, i = info(c);
+  if (i.dist < f.min || i.dist > f.max) return false;
+  if (!f.pano && /spherical|equirect/.test(c.camera_type || "")) return false;
+  if (f.since && (c.captured_at || "") < f.since) return false;
+  return true;
+}
+const DIRS = ["北", "北北東", "北東", "東北東", "東", "東南東", "南東", "南南東", "南", "南南西", "南西", "西南西", "西", "西北西", "北西", "北北西"];
+const dirName = az => DIRS[Math.round(az / 22.5) % 16];
+
+// ---------------------------------------------------------------- 平面図
+const plan = $("plan");
+function cssColorOf(expr) {   // light-dark() はキャンバスが読めないので、実際の色にしてから使う
+  const p = $("probe"); p.style.color = expr; return getComputedStyle(p).color;
+}
+const cssColor = v => cssColorOf(`var(${v})`);
+let planScale = 1;
+function drawPlan() {
+  const g = plan.getContext("2d"), W = plan.width;
+  const ink = cssColor("--ink"), mute = cssColor("--mute"), line = cssColor("--line");
+  g.clearRect(0, 0, W, W);
+  const R = Math.max(S.filt.max, ...S.cands.map(c => info(c).dist), 300) * 1.08;
+  planScale = (W / 2) / R;
+  const P = (x, z) => [W / 2 + x * planScale, W / 2 + z * planScale];
+  drawGis(g, P, planScale, 0);
+  g.strokeStyle = line; g.fillStyle = mute; g.font = "20px Figtree, sans-serif"; g.lineWidth = 2;
+  for (const r of [250, 500, 1000, 1500, 2000]) {
+    if (r > R) break;
+    g.beginPath(); g.arc(W / 2, W / 2, r * planScale, 0, 7); g.stroke();
+    g.fillText(r + "m", W / 2 + 4, W / 2 - r * planScale - 4);
+  }
+  g.fillStyle = ink; g.font = "800 22px Figtree, sans-serif"; g.fillText("N", W / 2 - 7, 24);
+  g.beginPath(); g.moveTo(W / 2, 30); g.lineTo(W / 2 - 7, 44); g.lineTo(W / 2 + 7, 44); g.fill();
+  if (world) {                                                      // モデルの平面
+    g.strokeStyle = "#8a6a4f"; g.lineWidth = 1; g.globalAlpha = 0.6; g.beginPath();
+    for (let i = 0; i < world.length; i += 6) { const a = P(world[i], world[i + 2]), b = P(world[i + 3], world[i + 5]); g.moveTo(...a); g.lineTo(...b); }
+    g.stroke(); g.globalAlpha = 1;
+  }
+  const sel = S.cands.find(c => c.id === S.sel);
+  if (sel) {                                                        // 表示中のカメラの画角
+    const p = pose(sel), [cx, cy] = P(p.x, p.z), L = Math.hypot(p.x, p.z) * 1.15 * planScale;
+    g.fillStyle = "rgba(230,38,31,0.12)"; g.beginPath(); g.moveTo(cx, cy);
+    for (const s of [-1, 1]) { const a = (p.heading + s * p.fov / 2) * D2R; g.lineTo(cx + Math.sin(a) * L, cy - Math.cos(a) * L); }
+    g.fill();
+  }
+  if (sel && adjusted(sel)) {
+    const b = basePose(sel), [bx, by] = P(b.x, b.z);
+    g.strokeStyle = "#e6261f"; g.lineWidth = 2; g.beginPath(); g.arc(bx, by, 9, 0, 7); g.stroke();
+  }
+  for (const c of S.cands) {
+    const vis = visible(c), p = pose(c), [cx, cy] = P(p.x, p.z);
+    const col = c.id === S.sel ? "#e6261f" : S.picked.includes(c.id) ? (adjusted(c) ? "#00a05a" : "#0a5cff") : vis ? "#ffb400" : mute;
+    g.globalAlpha = vis || c.id === S.sel ? 1 : 0.35;
+    g.strokeStyle = col; g.lineWidth = 3; g.beginPath(); g.moveTo(cx, cy);
+    g.lineTo(cx + Math.sin(p.heading * D2R) * 22, cy - Math.cos(p.heading * D2R) * 22); g.stroke();
+    g.fillStyle = col; g.beginPath(); g.arc(cx, cy, c.id === S.sel ? 9 : 6, 0, 7); g.fill();
+  }
+  g.globalAlpha = 1;
+}
+plan.addEventListener("click", e => {
+  const b = plan.getBoundingClientRect(), k = plan.width / b.width;
+  const mx = (e.clientX - b.left) * k, my = (e.clientY - b.top) * k;
+  let best = null, bd = 30;
+  for (const c of S.cands) {
+    const p = pose(c), x = plan.width / 2 + p.x * planScale, y = plan.width / 2 + p.z * planScale, d = Math.hypot(x - mx, y - my);
+    if (d < bd) { bd = d; best = c; }
+  }
+  if (best) select(best.id);
+});
+
+// ---------------------------------------------------------------- 写真と重ね合わせ
+const photo = $("photo");
+const SL = [
+  ["heading", "向き", -720, 720, 0.1, "°"], ["pitch", "上下", -30, 45, 0.1, "°"], ["roll", "傾き", -15, 15, 0.1, "°"],
+  ["fov", "画角", 15, 120, 0.1, "°"], ["ex", "左右へ", -60, 60, 0.5, "m"], ["fw", "前後へ", -60, 60, 0.5, "m"],
+  ["y", "目の高さ", 0, 80, 0.1, "m"], ["alpha", "線の濃さ", 0, 1, 0.05, ""]];
+$("sliders").innerHTML = SL.map(([k, l, a, b, s, u]) =>
+  `<label class="sl" for="s_${k}"><span>${l}</span><input id="s_${k}" type="range" min="${a}" max="${b}" step="${s}"><output id="o_${k}"></output></label>`).join("");
+let alpha = 0.85, moveRef = null;   // 左右・前後は「今のカメラから」動かす量なので、動かし始めの位置を覚えておく
+function cur() { return S.cands.find(c => c.id === S.sel); }
+function setPose(c, p) { S.poses[c.id] = p; saveLocal(); }
+function syncSliders() {
+  const c = cur(); if (!c) return;
+  const p = pose(c), vals = {heading: p.heading, pitch: p.pitch, roll: p.roll, fov: p.fov, ex: 0, fw: 0, y: p.y, alpha};
+  moveRef = {x: p.x, z: p.z, h: p.heading};
+  for (const [k, , , , , u] of SL) { $("s_" + k).value = vals[k]; $("o_" + k).textContent = (+vals[k]).toFixed(k === "alpha" ? 2 : 1) + u; }
+}
+for (const [k, , , , , u] of SL) {
+  $("s_" + k).addEventListener("input", e => {
+    const v = +e.target.value; $("o_" + k).textContent = v.toFixed(k === "alpha" ? 2 : 1) + u;
+    if (k === "alpha") { alpha = v; drawPhoto(); return; }
+    const c = cur(); if (!c) return;
+    const p = {...pose(c)};
+    if (k === "ex" || k === "fw") {
+      const h = moveRef.h * D2R, ex = +$("s_ex").value, fw = +$("s_fw").value;
+      p.x = moveRef.x + Math.cos(h) * ex + Math.sin(h) * fw; p.z = moveRef.z + Math.sin(h) * ex - Math.cos(h) * fw;
+    } else p[k] = v;
+    setPose(c, p); drawPhoto(); drawPlan(); drawLists();
+  });
+}
+function photoSource(c) {
+  if (!c) return null;
+  if (c.truth) return imgs[c.id] || (imgs[c.id] = sampleImage(c));
+  return imgs[c.id] || imgs[(c.file || "").replace(/\.[^.]+$/, "")] || null;
+}
+function drawPhoto() {
+  const c = cur(), g = photo.getContext("2d");
+  const src = photoSource(c), w = src ? (src.naturalWidth || src.width) : (c?.width || 1200), h = src ? (src.naturalHeight || src.height) : (c?.height || 800);
+  const W = Math.min(1600, w), H = Math.round(W * h / w);
+  if (photo.width !== W || photo.height !== H) { photo.width = W; photo.height = H; }
+  g.fillStyle = "#15181d"; g.fillRect(0, 0, W, H);
+  if (src) g.drawImage(src, 0, 0, W, H);
+  else if (c) { g.fillStyle = "#8a929b"; g.font = "28px Figtree, sans-serif"; g.fillText(`写真が未読み込み：${c.file || c.id + ".jpg"}`, 30, 50); }
+  if (!c) { drawMini(); return; }
+  drawWire(g, camera(pose(c), W, H), "#e6261f", Math.max(1.2, W / 900), alpha);
+  drawMini();
+  $("badge").hidden = !c.truth; $("badge").textContent = "合成画像";
+  if (c.truth) {                                                     // サンプルだけ：答え合わせ
+    const p = pose(c), t = c.truth, dh = Math.abs(((p.heading - t.heading) + 540) % 360 - 180);
+    $("truth").hidden = false;
+    $("truth").textContent = `真値とのずれ　向き ${dh.toFixed(1)}°・上下 ${Math.abs(p.pitch - t.pitch).toFixed(1)}°・位置 ${Math.hypot(p.x - t.x, p.z - t.z).toFixed(0)}m・画角 ${Math.abs(p.fov - t.fov).toFixed(1)}°`;
+  } else $("truth").hidden = true;
+}
+// ドラッグで向き・上下、Shift+ドラッグで位置、ホイールで画角
+let drag = null;
+photo.addEventListener("pointerdown", e => {
+  const c = cur(); if (!c) return;
+  drag = {x: e.clientX, y: e.clientY, p: {...pose(c)}, shift: e.shiftKey}; photo.setPointerCapture(e.pointerId); photo.classList.add("drag");
+});
+photo.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const c = cur(), b = photo.getBoundingClientRect(), k = photo.width / b.width;
+  const dx = (e.clientX - drag.x) * k, dy = (e.clientY - drag.y) * k, p = {...drag.p};
+  const fx = (photo.width / 2) / Math.tan(p.fov * D2R / 2);
+  if (drag.shift) {
+    const d = Math.hypot(p.x, p.z), m = d / fx, h = p.heading * D2R;   // 対象の距離で 1px ≈ m
+    p.x -= Math.cos(h) * dx * m; p.z -= Math.sin(h) * dx * m; p.y = Math.max(0, p.y + dy * m);
+  } else { p.heading -= dx / fx / D2R; p.pitch += dy / fx / D2R; }
+  setPose(c, p); syncSliders(); drawPhoto(); drawPlan();
+});
+const endDrag = () => { if (drag) { drag = null; photo.classList.remove("drag"); drawLists(); } };
+photo.addEventListener("pointerup", endDrag); photo.addEventListener("pointercancel", endDrag);
+photo.addEventListener("wheel", e => {
+  const c = cur(); if (!c) return; e.preventDefault();
+  const p = {...pose(c)}; p.fov = Math.min(120, Math.max(10, p.fov * Math.exp(e.deltaY * 0.0008)));
+  setPose(c, p); syncSliders(); drawPhoto(); drawPlan(); drawLists();
+}, {passive: false});
+document.addEventListener("keydown", e => {
+  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
+  const c = cur(); if (!c) return;
+  const step = e.shiftKey ? 1 : 0.1, p = {...pose(c)};
+  if (e.key === "ArrowLeft") p.heading -= step; else if (e.key === "ArrowRight") p.heading += step;
+  else if (e.key === "ArrowUp") p.pitch -= step; else if (e.key === "ArrowDown") p.pitch += step;
+  else if (e.key === "+" || e.key === "=") p.fov -= step; else if (e.key === "-") p.fov += step;
+  else return;
+  e.preventDefault(); setPose(c, p); syncSliders(); drawPhoto(); drawPlan(); drawLists();
+});
+$("bReset").onclick = () => { const c = cur(); if (!c) return; delete S.poses[c.id]; saveLocal(); syncSliders(); renderAll(); };
+$("bPick").onclick = () => {
+  const c = cur(); if (!c) return;
+  S.picked = S.picked.includes(c.id) ? S.picked.filter(i => i !== c.id) : S.picked.concat(c.id);
+  saveLocal(); renderAll();
+};
+
+// ---------------------------------------------------------------- 一覧
+function select(id) { S.sel = id; syncSliders(); renderAll(); }
+function drawLists() {
+  const vis = S.cands.filter(visible).sort((a, b) => info(a).az - info(b).az);
+  $("listTitle").textContent = `候補 ${vis.length} / ${S.cands.length}`;
+  $("list").innerHTML = vis.map(c => {
+    const i = info(c), col = S.picked.includes(c.id) ? (adjusted(c) ? "var(--green)" : "var(--blue)") : "var(--amber)";
+    return `<li data-id="${esc(c.id)}" aria-selected="${c.id === S.sel}"><span class="dot" style="background:${col}"></span>
+      <span>${esc(dirName(i.az))}から ${Math.round(i.dist)}m<br><span class="mute">${esc(c.captured_at || "日付なし")} · ${esc(c.camera_type || "")}</span></span>
+      <span class="mute">${adjusted(c) ? "調整済" : ""}</span></li>`;
+  }).join("") || `<li class="mute">条件に合う候補がありません</li>`;
+  $("pickedTitle").textContent = `採用した写真 ${S.picked.length}`;
+  const box = $("picked"); box.innerHTML = "";
+  for (const id of S.picked) {
+    const c = S.cands.find(x => x.id === id); if (!c) continue;
+    const b = document.createElement("button"), cv = document.createElement("canvas"), sp = document.createElement("span");
+    cv.width = 160; cv.height = 106; const src = photoSource(c);
+    const g = cv.getContext("2d"); g.fillStyle = "#222"; g.fillRect(0, 0, 160, 106);
+    if (src) g.drawImage(src, 0, 0, 160, 106);
+    sp.textContent = dirName(info(c).az) + (adjusted(c) ? " ✓" : "");
+    b.append(cv, sp); b.setAttribute("aria-current", id === S.sel); b.title = c.id; b.onclick = () => select(id);
+    box.append(b);
+  }
+  const c = cur();
+  if (c) {
+    const i = info(c);
+    $("cTitle").textContent = `${dirName(i.az)}から ${Math.round(i.dist)}m`;
+    $("cMeta").textContent = `${c.source === "sample" ? "サンプル" : "Mapillary"} ${c.id} · ${c.captured_at || "日付なし"} · ${c.camera_type || ""} · 対象からの向きのずれ ${i.off.toFixed(0)}°`;
+    const link = c.page && /^https:\/\//.test(c.page);
+    $("cLink").hidden = !link; if (link) $("cLink").href = c.page;
+    $("bPick").textContent = S.picked.includes(c.id) ? "採用をやめる" : "この写真を採用";
+  }
+  $("issues").innerHTML = S.issues.map((x, k) =>
+    `<li><span><b>${esc(x.target)}</b> ${esc(x.text)}<br><span class="mute">根拠：${esc(x.ref)}</span></span><button data-k="${k}" aria-label="削除">削除</button></li>`).join("");
+  $("out").textContent = issueCode() || refsText().slice(0, 600);
+  $("sampleNote").hidden = !S.sample;
+}
+$("list").addEventListener("click", e => { const li = e.target.closest("li[data-id]"); if (li) select(li.dataset.id); });
+$("issues").addEventListener("click", e => { const b = e.target.closest("button[data-k]"); if (b) { S.issues.splice(+b.dataset.k, 1); saveLocal(); drawLists(); } });
+function renderAll() { drawPlan(); drawPhoto(); drawLists(); snap(); }
+
+// ---------------------------------------------------------------- 絞り込み・自動選択・置き方
+function readFilt() {
+  S.filt = {min: +$("dMin").value || 0, max: +$("dMax").value || 1e9, since: $("since").value, pano: $("pano").checked};
+  renderAll();
+}
+["dMin", "dMax", "since", "pano"].forEach(id => $(id).addEventListener("change", readFilt));
+$("bAuto").onclick = () => {
+  const n = +$("sectors").value, best = {};
+  for (const c of S.cands.filter(visible)) {
+    const i = info(c), k = Math.floor(i.az / (360 / n));
+    if (!best[k] || i.off < info(best[k]).off) best[k] = c;
+  }
+  const add = Object.values(best).map(c => c.id).filter(id => !S.picked.includes(id));
+  S.picked = S.picked.concat(add); saveLocal(); renderAll();
+};
+["pLat", "pLon", "pRot", "pY"].forEach(id => $(id).addEventListener("change", () => {
+  S.place = {lat: +$("pLat").value, lon: +$("pLon").value, rot: +$("pRot").value, y: +$("pY").value};
+  rebuildWorld(); rebuildGis(); syncSliders(); renderAll();
+}));
+
+// ---------------------------------------------------------------- 指摘・書き出し
+$("bIssue").onclick = () => {
+  const c = cur(), text = $("iText").value.trim(); if (!text) { $("iText").focus(); return; }
+  S.issues.push({target: $("iTarget").value, text, ref: c ? `${c.source || "mapillary"} ${c.id}` : "なし", camera: c ? c.id : null});
+  $("iText").value = ""; saveLocal(); drawLists();
+};
+function issueCode() { return S.issues.map(x => `issue(${JSON.stringify(x.target)}, ${JSON.stringify(x.text + "（参照: " + x.ref + "）")})`).join("\n"); }
+function refsData() {
+  const a = -S.place.rot * D2R, cs = Math.cos(a), sn = Math.sin(a);
+  return {version: 1, origin: {lat: S.place.lat, lon: S.place.lon}, rot: S.place.rot, ground_y: S.place.y,
+    refs: S.picked.map(id => S.cands.find(c => c.id === id)).filter(Boolean).map(c => {
+      const p = pose(c), [lat, lon] = latlon(p.x, p.z);
+      return {id: c.id, source: c.source || "mapillary", license: c.license || (c.source === "sample" ? null : "CC BY-SA 4.0"),
+        page: c.page || null, file: c.file || null, captured_at: c.captured_at || null, camera_type: c.camera_type || null,
+        width: c.width, height: c.height, lat: +lat.toFixed(7), lon: +lon.toFixed(7), y: +p.y.toFixed(2),
+        heading: +p.heading.toFixed(2), pitch: +p.pitch.toFixed(2), roll: +p.roll.toFixed(2), fov: +p.fov.toFixed(2),
+        local: {x: +(p.x * cs - p.z * sn).toFixed(2), y: +(p.y - S.place.y).toFixed(2), z: +(p.x * sn + p.z * cs).toFixed(2)},
+        adjusted: adjusted(c)};
+    })};
+}
+const refsText = () => JSON.stringify(refsData(), null, 1);
+async function copy(text, btn) {
+  const old = btn.textContent;
+  try { await navigator.clipboard.writeText(text); btn.textContent = "コピーしました"; }
+  catch (e) { $("out").textContent = text; btn.textContent = "下の欄から選択してコピー"; }
+  setTimeout(() => btn.textContent = old, 1600);
+}
+$("bCopyRefs").onclick = e => copy(refsText(), e.currentTarget);
+$("bCopyCode").onclick = e => copy(issueCode() || "# 指摘はまだありません", e.currentTarget);
+$("bSaveRefs").onclick = async () => {
+  try { await downloads.save({filename: "refs.json", data: refsText()}); } catch (e) { flash("保存できませんでした"); }
+};
+$("bSample").onclick = loadSample;
+
+// ---------------------------------------------------------------- 保存（この端末だけ）・再読み込みへの備え
+const KEY = "aib_refviewer_v1";
+function saveLocal() {
+  try {
+    const all = JSON.parse(localStorage.getItem(KEY) || "{}");
+    all[S.sample ? "sample" : "real"] = {poses: S.poses, picked: S.picked, issues: S.issues};
+    localStorage.setItem(KEY, JSON.stringify(all));
+  } catch (e) {}
+  snap();
+}
+function restoreLocal() {
+  try {
+    const d = JSON.parse(localStorage.getItem(KEY) || "{}")[S.sample ? "sample" : "real"];
+    if (!d) return;
+    const ids = new Set(S.cands.map(c => c.id));
+    S.poses = Object.fromEntries(Object.entries(d.poses || {}).filter(([k]) => ids.has(k)));
+    S.picked = (d.picked || []).filter(id => ids.has(id)); S.issues = d.issues || [];
+  } catch (e) {}
+}
+function snap() { window.claude?.hot?.snapshot?.(() => ({sel: S.sel, filt: S.filt, place: S.place})); }
+
+async function start(data) {
+  await loadSample();
+  if (data && data.sel && S.cands.some(c => c.id === data.sel)) S.sel = data.sel;
+  syncSliders(); renderAll();
+  try { downloads = await window.claude?.use?.("downloads"); } catch (e) { downloads = null; }
+  $("bSaveRefs").hidden = !downloads;
+}
+new ResizeObserver(() => drawPlan()).observe(plan);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { for (const k in styleCache) delete styleCache[k]; renderAll(); });
+new MutationObserver(() => { for (const k in styleCache) delete styleCache[k]; renderAll(); }).observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
+window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
+}
+</script>
+</body>
+</html>

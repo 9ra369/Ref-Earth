@@ -1,0 +1,16 @@
+# 保存した写真（Mapillary の写真は CC BY-SA 4.0）
+refs/
+
+# Python
+__pycache__/
+*.pyc
+
+# 秘密情報
+.env
+.env.*
+
+# OS / エディタ
+Thumbs.db
+.DS_Store
+.vscode/
+.idea/

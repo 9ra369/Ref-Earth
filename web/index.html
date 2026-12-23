@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RefEarth</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.6.0/dist/maplibre-gl.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/mapillary-js@4.1.2/dist/mapillary.css">
+<style>
+:root{color-scheme:dark;--ink:#f4f6f8;--mute:#aeb7c0;--panel:#14181df0;--line:#ffffff24;--road:#3ddc84;--pin:#ffcf3f;--strip:148px;--gap:16px}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden;background:#05070a;color:var(--ink);font:15px/1.5 "Segoe UI","Yu Gothic UI","Hiragino Sans",system-ui,sans-serif}
+button,input{font:inherit;color:inherit}
+button{background:none;border:0;padding:0;cursor:pointer;text-align:left}
+:focus-visible{outline:2px solid var(--pin);outline-offset:2px}
+[hidden]{display:none!important}
+
+/* 地図と写真。写真を開くと地図は左下の小窓になる */
+#map{position:absolute!important;inset:0;z-index:1}
+#street{position:absolute;inset:0;background:#05070a;visibility:hidden}
+.has-strip #street{bottom:var(--strip)}
+.street #street{visibility:visible}
+.street #map{inset:auto auto var(--gap) var(--gap);width:264px;height:190px;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--line),0 8px 28px #000a;cursor:pointer}
+.street.has-strip #map{bottom:calc(var(--strip) + var(--gap))}
+.street #map .maplibregl-control-container{display:none}
+.has-strip:not(.street) .maplibregl-ctrl-bottom-right{bottom:var(--strip)}
+.maplibregl-canvas:focus{outline:none}
+.maplibregl-ctrl.maplibregl-ctrl-attrib{background:#0b0e12b0;color:var(--mute);font-size:11px}
+.maplibregl-ctrl-attrib a{color:inherit!important}
+.maplibregl-ctrl-attrib-button{filter:invert(1)}
+
+/* 検索 */
+#find{position:absolute;z-index:5;top:20px;left:50%;translate:-50% 0;width:min(460px,calc(100vw - 32px));transition:top .7s cubic-bezier(.2,.8,.2,1)}
+.globe #find{top:76%}
+#q{width:100%;height:52px;padding:0 22px;border-radius:26px;border:1px solid var(--line);background:var(--panel);font-size:17px;box-shadow:0 8px 28px #0007}
+#q:focus{outline:2px solid var(--pin);outline-offset:0}
+#q::placeholder{color:var(--mute)}
+#more{margin:8px 0 0;padding:6px;list-style:none;border-radius:16px;background:var(--panel);box-shadow:0 8px 28px #0007}
+#more button{display:block;width:100%;padding:8px 14px;border-radius:10px}
+#more button:hover{background:#ffffff14}
+#more small{display:block;color:var(--mute);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.street #find{opacity:0;pointer-events:none;visibility:hidden}
+
+/* 写真の帯 */
+#strip{position:absolute;z-index:4;inset:auto 0 0;height:var(--strip);display:flex;gap:8px;padding:12px var(--gap);overflow-x:auto;scrollbar-width:thin;scrollbar-color:#ffffff40 transparent;background:#0b0e12}
+#strip button{position:relative;flex:none;height:112px;aspect-ratio:3/2;border-radius:8px;overflow:hidden;background:#1d232a}
+#strip img{width:100%;height:100%;object-fit:cover;display:block}
+#strip span{position:absolute;inset:auto 0 0;padding:16px 8px 4px;font-size:12px;background:linear-gradient(transparent,#000c);font-variant-numeric:tabular-nums}
+#strip button:hover,#strip .hot{box-shadow:0 0 0 2px var(--ink)}
+#strip [aria-current=true]{box-shadow:0 0 0 3px var(--pin)}
+#strip .saved::after{content:"保存済み";position:absolute;right:6px;top:6px;padding:0 7px;border-radius:9px;background:var(--road);color:#04210f;font-size:11px;font-weight:600}
+
+/* 案内と知らせ */
+#hint{position:absolute;z-index:5;right:var(--gap);bottom:var(--gap);display:flex;gap:4px;padding:4px;border-radius:12px;background:var(--panel);font-size:13px}
+.has-strip #hint{bottom:calc(var(--strip) + var(--gap))}
+#hint button{padding:6px 10px;border-radius:8px}
+#hint button:hover{background:#ffffff14}
+kbd{font:600 12px/1 inherit;font-family:inherit;padding:2px 6px;margin-right:6px;border-radius:5px;background:#ffffff24}
+#toast{position:absolute;z-index:6;top:88px;left:50%;translate:-50% 0;max-width:calc(100vw - 32px);padding:8px 16px;border-radius:12px;background:var(--panel);opacity:0;transition:opacity .25s;pointer-events:none;overflow-wrap:anywhere}
+.street #toast{top:20px}
+#toast.on{opacity:1}
+.globe #toast{top:calc(76% + 68px)}
+#flash{position:absolute;inset:0;z-index:3;background:#fff;opacity:0;pointer-events:none}
+.pin i{display:block;width:22px;height:22px;border-radius:50% 50% 50% 0;rotate:-45deg;background:var(--pin);border:3px solid #17130a;box-shadow:0 2px 8px #000a}
+.eye{width:72px;height:72px;pointer-events:none}
+@media(max-width:700px){:root{--strip:116px;--gap:10px}#strip button{height:84px}.street #map{width:132px;height:110px}#hint kbd{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body class="globe">
+<div id="street"></div>
+<div id="map"></div>
+<div id="flash"></div>
+<form id="find" role="search">
+  <input id="q" type="search" placeholder="建物や場所の名前" aria-label="建物や場所の名前、または緯度,経度" autocomplete="off" spellcheck="false">
+  <ul id="more" hidden></ul>
+</form>
+<div id="strip" aria-label="この場所が写っている写真" hidden></div>
+<div id="hint" hidden>
+  <button id="hSave"><kbd>Space</kbd>保存</button>
+  <button id="hCopy"><kbd>Ctrl+C</kbd>コピー</button>
+  <button id="hBack"><kbd>Esc</kbd>地図へ</button>
+</div>
+<div id="toast" role="status"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.6.0/dist/maplibre-gl.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mapillary-js@4.1.2/dist/mapillary.js"></script>
+<script type="module">
+import {VectorTile} from "https://cdn.jsdelivr.net/npm/@mapbox/vector-tile@2.0.3/+esm";
+import Pbf from "https://cdn.jsdelivr.net/npm/pbf@4.0.1/+esm";
+
+const $ = id => document.getElementById(id);
+const D2R = Math.PI / 180, mod = (a, n) => ((a % n) + n) % n;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const angdiff = (a, b) => Math.abs(mod(a - b + 180, 360) - 180);
+const DIRS = ["北", "北東", "東", "南東", "南", "南西", "西", "北西"];
+const dirName = az => DIRS[Math.round(az / 45) % 8];
+const calm = matchMedia("(prefers-reduced-motion:reduce)").matches;
+const body = document.body.classList;
+
+let toastTimer;
+function toast(msg, ms = 3500) {
+  $("toast").textContent = msg; $("toast").classList.add("on");
+  clearTimeout(toastTimer); if (ms) toastTimer = setTimeout(() => $("toast").classList.remove("on"), ms);
+}
+
+// ------------------------------------------------------------ トークン
+const TOKEN_KEY = "refviewer_mapillary_token";
+let TOKEN = "";
+try { TOKEN = (await (await fetch("config.json")).json()).token; } catch (e) {}
+if (!TOKEN) TOKEN = localStorage.getItem(TOKEN_KEY) || "";
+if (!TOKEN) {   // 環境変数が無いときだけ、検索欄をトークンの入力欄として使う
+  $("q").placeholder = "Mapillary のアクセストークン（MLY|…）を貼り付け";
+  await new Promise(ok => $("find").onsubmit = e => {
+    e.preventDefault();
+    if (!$("q").value.trim().startsWith("MLY|")) return toast("MLY| で始まるトークンを入れてください");
+    TOKEN = $("q").value.trim(); localStorage.setItem(TOKEN_KEY, TOKEN); $("q").value = ""; ok();
+  });
+  $("q").placeholder = "建物や場所の名前";
+}
+const TILES = "https://tiles.mapillary.com/maps/vtp/mly1_public/2/{z}/{x}/{y}?access_token=" + encodeURIComponent(TOKEN);
+
+// ------------------------------------------------------------ 地図
+const font = ["Noto Sans Regular"];
+const label = (id, layer, filter, size, extra = {}) => ({
+  id, type: "symbol", source: "osm", "source-layer": layer, ...(filter ? {filter} : {}), ...extra,
+  layout: {"text-field": ["coalesce", ["get", "name:ja"], ["get", "name"]], "text-font": font, "text-size": size, "text-max-width": 8, ...extra.layout},
+  paint: {"text-color": "#fff", "text-halo-color": "#0b0f14d0", "text-halo-width": 1.4}});
+const map = new maplibregl.Map({
+  container: "map", center: [139, 28], zoom: innerWidth < 700 ? 1 : 2.1, maxPitch: 75, attributionControl: false,
+  localIdeographFontFamily: '"Yu Gothic UI","Hiragino Sans",sans-serif',
+  style: {
+    version: 8, projection: {type: "globe"},
+    glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
+    sky: {"sky-color": "#0a1420", "horizon-color": "#9fc3e6", "fog-color": "#c4d8ea", "sky-horizon-blend": .6, "horizon-fog-blend": .5, "fog-ground-blend": .9,
+      "atmosphere-blend": ["interpolate", ["linear"], ["zoom"], 0, 1, 5, 1, 8, 0]},
+    sources: {
+      sat: {type: "raster", tileSize: 256, maxzoom: 19, attribution: "Imagery © Esri, Maxar, Earthstar Geographics",
+        tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"]},
+      osm: {type: "vector", url: "https://tiles.openfreemap.org/planet"},
+      mly: {type: "vector", tiles: [TILES], minzoom: 6, maxzoom: 14, attribution: '写真 © <a href="https://www.mapillary.com/">Mapillary</a> CC BY-SA'},
+      own: {type: "geojson", data: {type: "FeatureCollection", features: []}},
+      pick: {type: "geojson", data: {type: "FeatureCollection", features: []}},
+    },
+    layers: [
+      {id: "sea", type: "background", paint: {"background-color": "#16324a"}},
+      {id: "sat", type: "raster", source: "sat"},
+      {id: "roads", type: "line", source: "mly", "source-layer": "sequence", minzoom: 11, layout: {"line-cap": "round", "line-join": "round"},
+        paint: {"line-color": "#3ddc84", "line-opacity": ["interpolate", ["linear"], ["zoom"], 11, .35, 15, .6], "line-width": ["interpolate", ["linear"], ["zoom"], 11, .6, 18, 3]}},
+      {id: "bld", type: "fill-extrusion", source: "osm", "source-layer": "building", minzoom: 14.5, filter: ["!=", ["get", "hide_3d"], true],
+        paint: {"fill-extrusion-color": "#d9dee3", "fill-extrusion-opacity": .38, "fill-extrusion-height": ["coalesce", ["get", "render_height"], 5], "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0]}},
+      {id: "own", type: "fill-extrusion", source: "own", paint: {"fill-extrusion-color": "#ffcf3f", "fill-extrusion-opacity": .6, "fill-extrusion-height": ["get", "h"], "fill-extrusion-base": ["get", "base"]}},
+      {id: "dots", type: "circle", source: "mly", "source-layer": "image", minzoom: 17,
+        paint: {"circle-color": "#3ddc84", "circle-radius": ["interpolate", ["linear"], ["zoom"], 17, 2, 20, 6], "circle-pitch-alignment": "map"}},
+      {id: "pick", type: "circle", source: "pick",
+        paint: {"circle-color": ["case", ["get", "hot"], "#fff", "#ffcf3f"], "circle-radius": ["case", ["get", "hot"], 10, 7], "circle-stroke-color": "#17130a", "circle-stroke-width": 2}},
+      label("poi", "poi", ["match", ["get", "class"], ["attraction", "museum", "castle", "place_of_worship", "stadium", "park", "railway", "town_hall", "theatre", "monument", "aquarium", "zoo", "library", "college", "hospital", "harbor"], true, false], 12, {minzoom: 15}),
+      label("road", "transportation_name", null, 11, {minzoom: 15, layout: {"symbol-placement": "line"}}),
+      label("town", "place", ["match", ["get", "class"], ["town", "village", "suburb", "quarter", "neighbourhood"], true, false], 13, {minzoom: 9, maxzoom: 16}),
+      label("city", "place", ["==", ["get", "class"], "city"], 15, {minzoom: 4, maxzoom: 14}),
+      label("country", "place", ["==", ["get", "class"], "country"], 14, {maxzoom: 6}),
+    ],
+  },
+});
+map.addControl(new maplibregl.AttributionControl({compact: true}), "bottom-right");
+new ResizeObserver(() => map.resize()).observe($("map"));
+map.on("error", e => console.warn(e.error?.message));
+
+// 最初だけゆっくり回る地球
+let spin = !calm;
+const stopSpin = () => spin = false;
+["pointerdown", "wheel", "keydown"].forEach(t => addEventListener(t, stopSpin, {once: true, passive: true}));
+map.on("load", function turn() {
+  if (!spin) return;
+  const c = map.getCenter(); map.setCenter([c.lng + .03, c.lat]); requestAnimationFrame(turn);
+});
+
+// ------------------------------------------------------------ タイルを直接読む（画像検索APIより速く、枚数の上限もない）
+const Z = 14, N = 2 ** Z;
+const tx = lon => (lon + 180) / 360 * N, ty = lat => (1 - Math.asinh(Math.tan(lat * D2R)) / Math.PI) / 2 * N;
+const cache = new Map();
+function tile(tpl, x, y) {
+  const url = tpl.replace("{z}", Z).replace("{x}", x).replace("{y}", y);
+  if (!cache.has(url)) {
+    if (cache.size > 24) cache.delete(cache.keys().next().value);
+    cache.set(url, fetch(url).then(async r => {
+      if (r.status === 204 || r.status === 404) return null;
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return new VectorTile(new Pbf(await r.arrayBuffer()));
+    }).catch(e => { cache.delete(url); throw e; }));
+  }
+  return cache.get(url);
+}
+async function around(tpl, layer, t, radius, each) {   // each(feature, 座標[[x東, y北]...]) ： t からの m
+  const kx = Math.cos(t.lat * D2R) * 111320, dLon = radius / kx, dLat = radius / 110540, jobs = [];
+  for (let x = Math.floor(tx(t.lon - dLon)); x <= Math.floor(tx(t.lon + dLon)); x++)
+    for (let y = Math.floor(ty(t.lat + dLat)); y <= Math.floor(ty(t.lat - dLat)); y++)
+      jobs.push(tile(tpl, x, y).then(vt => {
+        const L = vt?.layers[layer]; if (!L) return;
+        const mPerTile = 40075016 * Math.cos(t.lat * D2R) / N, k = mPerTile / L.extent;
+        const ox = (tx(t.lon) - x) * L.extent, oy = (ty(t.lat) - y) * L.extent;
+        for (let i = 0; i < L.length; i++) {
+          const f = L.feature(i);
+          each(f, () => f.loadGeometry().map(r => r.map(p => [(p.x - ox) * k, (oy - p.y) * k])));
+        }
+      }));
+  await Promise.all(jobs);
+}
+let osmTiles;
+const osmTpl = () => osmTiles ??= fetch("https://tiles.openfreemap.org/planet").then(r => r.json()).then(d => d.tiles[0]).catch(e => { osmTiles = null; throw e; });
+
+function inside(ring, x, y) {
+  let c = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [ax, ay] = ring[i], [bx, by] = ring[j];
+    if (ay > y !== by > y && x < (bx - ax) * (y - ay) / (by - ay) + ax) c = !c;
+  }
+  return c;
+}
+async function buildingsAround(t, radius) {
+  const out = [];
+  await around(await osmTpl(), "building", t, radius, (f, geo) => {
+    for (const ring of geo()) {
+      const b = [1e9, 1e9, -1e9, -1e9];
+      for (const [x, y] of ring) { b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], y); }
+      if (b[2] > -radius && b[0] < radius && b[3] > -radius && b[1] < radius) out.push({ring, b, h: f.properties.render_height || 5, base: f.properties.render_min_height || 0, hide: f.properties.hide_3d});
+    }
+  });
+  return out;
+}
+// カメラ (x, y) から対象の上のほうが、手前の建物に隠れず見えるか
+function hidden(x, y, blds, H) {
+  for (const {ring, b, h} of blds) {
+    if (Math.max(x, 0) < b[0] || Math.min(x, 0) > b[2] || Math.max(y, 0) < b[1] || Math.min(y, 0) > b[3]) continue;
+    for (let i = 1; i < ring.length; i++) {
+      const [ax, ay] = ring[i - 1], ex = ring[i][0] - ax, ey = ring[i][1] - ay, den = -x * ey + y * ex;
+      if (Math.abs(den) < 1e-9) continue;
+      const s = ((ax - x) * ey - (ay - y) * ex) / den, u = ((ax - x) * -y - (ay - y) * -x) / den;
+      if (s > .01 && s < .99 && u >= 0 && u <= 1 && h > 2 + s * (H * .7 - 2)) return true;
+    }
+  }
+  return false;
+}
+
+// ------------------------------------------------------------ 対象を決めて、写っていそうな写真を選ぶ
+const FIELDS = "id,captured_at,compass_angle,computed_compass_angle,geometry,computed_geometry,computed_altitude,camera_type,camera_parameters,width,height,sequence,creator,thumb_256_url,thumb_1024_url,thumb_original_url";
+async function graph(ids) {
+  const r = await fetch(`https://graph.mapillary.com/images?image_ids=${ids.join(",")}&fields=${FIELDS}`, {headers: {Authorization: "OAuth " + TOKEN}});
+  if (!r.ok) throw new Error("Mapillary HTTP " + r.status);
+  return (await r.json()).data;
+}
+let target = null, shots = [], run = 0, hot = null;
+const pin = new maplibregl.Marker({element: Object.assign(document.createElement("div"), {className: "pin", innerHTML: "<i></i>"}), anchor: "bottom", offset: [0, -5]});
+
+async function setTarget(t, fly = true) {
+  const me = ++run;
+  target = t; shots = []; showOwn(t, []); drawStrip(); drawPicks(); stopSpin();
+  body.remove("globe"); $("more").hidden = true;
+  pin.setLngLat([t.lon, t.lat]).addTo(map);
+  if (fly) map.flyTo({center: [t.lon, t.lat], zoom: t.zoom || 16.6, pitch: 58, bearing: map.getZoom() < 10 ? -20 : map.getBearing(), duration: calm ? 0 : 3200, essential: true});
+  if (t.wide) return;                                   // 市や国は飛ぶだけ
+  toast("写真を探しています…", 0);
+  try {
+    const found = await choose(t);
+    if (me !== run) return;
+    if (!found.length) return toast("この近くに写真がありません。緑の線が、写真のある道です", 6000);
+    shots = found; body.add("has-strip"); drawStrip(); drawPicks();
+    $("toast").classList.remove("on");
+  } catch (e) {
+    if (me === run) toast("写真を読み込めませんでした（" + e.message + "）", 6000);
+  }
+}
+
+async function choose(t) {
+  const near = await buildingsAround(t, 700).catch(() => []);
+  const hits = near.filter(b => inside(b.ring, 0, 0));
+  const span = Math.max(t.size || 0, ...hits.map(b => Math.hypot(b.b[2] - b.b[0], b.b[3] - b.b[1])), 0);
+  // 塔のように部分ごとに分かれた建物は、中心近くにある部分もまとめて1つの対象とみなす
+  const own = near.filter(b => hits.includes(b) || Math.hypot(b.b[0] + b.b[2], b.b[1] + b.b[3]) / 2 < Math.min(span * .3, 60)), rest = near.filter(b => !own.includes(b));
+  const size = Math.max(t.size || 0, ...own.map(b => Math.hypot(b.b[2] - b.b[0], b.b[3] - b.b[1])), 15);
+  const H = Math.max(t.height || 0, ...own.map(b => b.h), 10);
+  const ideal = clamp(Math.max(size * .8 + 20, H * 1.1), 30, 500), radius = clamp(ideal * 3, 200, 1200), year = new Date().getFullYear();
+  t.height = H;
+  if (t === target) showOwn(t, own);
+  const all = [];
+  await around(TILES, "image", t, radius, (f, geo) => {
+    const p = f.properties, [x, y] = geo()[0][0], d = Math.hypot(x, y);
+    if (d > radius || d < 8 || own.some(b => inside(b.ring, x, y))) return;
+    const az = mod(Math.atan2(x, y) / D2R, 360), off = p.is_pano ? 0 : angdiff(p.compass_angle, az + 180);
+    if (off > 28) return;
+    all.push({id: String(p.id), x, y, d, az, seq: p.sequence_id, pano: p.is_pano,
+      s: Math.abs(Math.log(d / ideal)) * 1.2 + off / 40 + (1 - (p.quality_score ?? .5)) * 1.2 + (year - new Date(p.captured_at).getFullYear()) * .05 + (p.is_pano ? .2 : 0)});
+  });
+  all.sort((a, b) => a.s - b.s);
+  const top = all.slice(0, 1500);
+  for (const c of top) if (hidden(c.x, c.y, rest, H)) c.s += 2;
+  top.sort((a, b) => a.s - b.s);
+  const out = [], dir = {}, seq = {};                   // いろいろな方向から、似た写真を避けて選ぶ
+  for (const c of top) {
+    const k = Math.floor(c.az / 30);
+    if ((dir[k] || 0) >= 3 || (seq[c.seq] || 0) >= 3 || out.some(o => Math.hypot(o.x - c.x, o.y - c.y) < 12)) continue;
+    dir[k] = (dir[k] || 0) + 1; seq[c.seq] = (seq[c.seq] || 0) + 1; out.push(c);
+    if (out.length >= 28) break;
+  }
+  if (!out.length) return [];
+  const det = Object.fromEntries((await graph(out.map(c => c.id))).map(d => [d.id, d]));
+  return out.filter(c => det[c.id]?.thumb_1024_url).map(c => ({...c, img: det[c.id]}))
+    .filter(c => c.pano || angdiff(headingOf(c.img), c.az + 180) < 40);
+}
+function showOwn(t, own) {   // 対象の建物に色をつける
+  const kx = Math.cos(t.lat * D2R) * 111320;
+  map.getSource("own")?.setData({type: "FeatureCollection", features: own.filter(b => !b.hide).map(b => ({
+    type: "Feature", properties: {h: b.h + .5, base: b.base}, geometry: {type: "Polygon", coordinates: [b.ring.map(([x, y]) => [t.lon + x / kx, t.lat + y / 110540])]}}))});
+}
+const headingOf = i => i.computed_compass_angle ?? i.compass_angle ?? 0;
+const lonlatOf = i => (i.computed_geometry || i.geometry).coordinates;
+
+function drawPicks() {
+  map.getSource("pick")?.setData({type: "FeatureCollection", features: shots.map(c => ({
+    type: "Feature", properties: {id: c.id, hot: c.id === hot}, geometry: {type: "Point", coordinates: lonlatOf(c.img)}}))});
+}
+const saved = new Set();
+function drawStrip() {
+  const el = $("strip"); el.innerHTML = ""; el.hidden = !shots.length; body.toggle("has-strip", !!shots.length);
+  for (const c of shots) {
+    const b = document.createElement("button"), im = document.createElement("img"), s = document.createElement("span");
+    b.dataset.id = c.id; if (!c.pano) im.src = c.img.thumb_1024_url; im.alt = "";
+    if (c.pano) {   // 360°写真は、対象の方向だけを見せる（端をまたいでもつながるように背景として繰り返す）
+      const u = mod(.5 + (c.az + 180 - headingOf(c.img)) / 360, 1);
+      b.style.background = `url("${c.img.thumb_1024_url}") ${(400 * u - 50) / 3}% 35% / 400% auto repeat-x`; im.hidden = true;
+    }
+    s.textContent = `${dirName(c.az)}から ${Math.round(c.d)}m · ${new Date(c.img.captured_at).getFullYear()}${c.pano ? " · 360°" : ""}`;
+    b.append(im, s); el.append(b);
+    b.onclick = () => openShot(c.id);
+    b.onmouseenter = b.onfocus = () => { hot = c.id; drawPicks(); };
+    b.onmouseleave = b.onblur = () => { hot = null; drawPicks(); };
+  }
+  markStrip();
+}
+function markStrip() {
+  for (const b of $("strip").children) {
+    const on = body.contains("street") && b.dataset.id === shown?.id;
+    if (on && b.getAttribute("aria-current") !== "true") b.scrollIntoView({inline: "center", block: "nearest", behavior: calm ? "auto" : "smooth"});
+    b.setAttribute("aria-current", on); b.classList.toggle("saved", saved.has(b.dataset.id));
+  }
+}
+$("strip").addEventListener("wheel", e => { if (!e.deltaX) { $("strip").scrollLeft += e.deltaY; e.preventDefault(); } }, {passive: false});
+
+// ------------------------------------------------------------ 検索（Enter でいちばん近いものへ飛ぶ）
+const nominatim = (path, q) => fetch(`https://nominatim.openstreetmap.org/${path}?${new URLSearchParams({format: "jsonv2", "accept-language": "ja", extratags: 1, ...q})}`).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); });
+function placeOf(r) {
+  const [s, n, w, e] = r.boundingbox.map(Number), lat = +r.lat, lon = +r.lon;
+  const size = Math.hypot((e - w) * Math.cos(lat * D2R) * 111320, (n - s) * 110540), wide = size > 3000;
+  return {lat, lon, size: Math.min(size, 400), wide, height: parseFloat(r.extratags?.height) || 0,
+    zoom: clamp(Math.log2(40075016 * Math.cos(lat * D2R) / Math.max(size, 200)) - (wide ? 0 : .6), 3, 16.8), name: r.name || r.display_name.split(",")[0]};
+}
+$("find").onsubmit = async e => {
+  e.preventDefault();
+  const q = $("q").value.trim(); if (!q) return;
+  $("more").hidden = true;
+  const ll = q.match(/^(-?\d+(?:\.\d+)?)\s*[,、\s]\s*(-?\d+(?:\.\d+)?)$/);
+  if (ll && Math.abs(ll[1]) <= 85 && Math.abs(ll[2]) <= 180) { $("q").blur(); return setTarget({lat: +ll[1], lon: +ll[2], name: `${ll[1]},${ll[2]}`}); }
+  toast("探しています…", 0);
+  try {
+    const res = await nominatim("search", {q, limit: 5});
+    if (!res.length) return toast(`「${q}」は見つかりませんでした。別の呼び名や住所でも探せます`, 5000);
+    $("toast").classList.remove("on"); $("q").blur();
+    const go = r => { $("q").value = placeOf(r).name; setTarget(placeOf(r)); };
+    go(res[0]);
+    if (res.length > 1) {                                // 違う場所だったときの、ほかの候補
+      $("more").innerHTML = "";
+      for (const r of res.slice(1)) {
+        const li = document.createElement("li"), b = document.createElement("button"), sm = document.createElement("small");
+        b.type = "button"; b.textContent = r.name || r.display_name.split(",")[0]; sm.textContent = r.display_name; b.append(sm);
+        b.onclick = () => go(r); li.append(b); $("more").append(li);
+      }
+      $("more").hidden = false;
+    }
+  } catch (err) { toast("検索できませんでした（" + err.message + "）", 5000); }
+};
+$("q").onfocus = () => $("q").select();
+$("q").oninput = () => $("more").hidden = true;
+
+// ------------------------------------------------------------ 地図をクリック：写真の点なら開く、建物ならそこを対象にする
+let clickTimer;
+map.on("dragstart", () => $("more").hidden = true);
+map.on("dblclick", () => clearTimeout(clickTimer));
+map.on("click", e => {
+  if (body.contains("street")) return;
+  clearTimeout(clickTimer);
+  const {x, y} = e.point, box = [[x - 7, y - 7], [x + 7, y + 7]];
+  const hit = map.queryRenderedFeatures(box, {layers: ["pick"]})[0] || map.queryRenderedFeatures(box, {layers: ["dots"]})[0];
+  if (hit) return openShot(String(hit.properties.id));
+  clickTimer = setTimeout(async () => {
+    body.remove("globe");
+    if (map.getZoom() < 14) return map.flyTo({center: e.lngLat, zoom: map.getZoom() + 3});
+    const poi = map.queryRenderedFeatures(box, {layers: ["poi"]})[0];
+    const at = poi ? {lng: poi.geometry.coordinates[0], lat: poi.geometry.coordinates[1]} : e.lngLat;
+    const t = {lat: at.lat, lon: at.lng, name: poi?.properties["name:ja"] || poi?.properties.name || `${at.lat.toFixed(5)},${at.lng.toFixed(5)}`};
+    $("q").value = poi ? t.name : "";
+    setTarget(t, false);
+    map.easeTo({center: at, zoom: Math.max(map.getZoom(), 16), pitch: Math.max(map.getPitch(), 45)});
+    if (!poi) try {
+      const r = await nominatim("reverse", {lat: at.lat, lon: at.lng, zoom: 18});
+      if (r.display_name && target === t) $("q").value = t.name = r.name || r.display_name.split(",").slice(0, 2).join(" ");
+    } catch (err) {}
+  }, 260);
+});
+for (const l of ["pick", "dots", "bld", "poi"]) {
+  map.on("mouseenter", l, () => map.getCanvas().style.cursor = "pointer");
+  map.on("mouseleave", l, () => map.getCanvas().style.cursor = "");
+}
+map.on("mousemove", "pick", e => { const id = e.features[0].properties.id; if (id !== hot) { hot = id; drawPicks(); mirror(); } });
+map.on("mouseleave", "pick", () => { hot = null; drawPicks(); mirror(); });
+const mirror = () => { for (const b of $("strip").children) b.classList.toggle("hot", b.dataset.id === hot); };
+
+// ------------------------------------------------------------ 写真の中に入る
+let viewer = null, shown = null, aim = null, before = null;
+const eye = document.createElement("div"); eye.className = "eye";
+eye.innerHTML = `<svg viewBox="-36 -36 72 72"><path d="M0 0L-18-32A37 37 0 0 1 18-32Z" fill="#ffcf3f" fill-opacity=".8"/><circle r="7" fill="#ffcf3f" stroke="#17130a" stroke-width="2.5"/></svg>`;
+const eyeMarker = new maplibregl.Marker({element: eye, rotationAlignment: "map", pitchAlignment: "map"});
+
+function openShot(id) {
+  if (!body.contains("street")) {
+    before = {center: map.getCenter(), zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing()};
+    map.stop(); body.add("street"); body.remove("globe"); $("hint").hidden = false; $("more").hidden = true;
+    map.resize(); map.jumpTo({pitch: 0, bearing: 0, zoom: 16.5});
+    for (const h of ["scrollZoom", "dragPan", "dragRotate", "doubleClickZoom", "keyboard", "touchZoomRotate"]) map[h].disable();
+  }
+  if (!viewer) {
+    viewer = new mapillary.Viewer({container: "street", accessToken: TOKEN, renderMode: mapillary.RenderMode.Letterbox,
+      component: {cover: false, bearing: false, sequence: false, zoom: false}});
+    viewer.on("image", e => {
+      shown = e.image; markStrip();
+      const p = shown.computedLngLat || shown.lngLat;
+      eyeMarker.setLngLat(p).addTo(map); map.easeTo({center: p, duration: calm ? 0 : 400});
+      if (aim === shown.id && target && shown.cameraType === "spherical") {   // 360°写真は対象のほうを向いて始める
+        const x = (target.lon - p.lng) * Math.cos(p.lat * D2R), b = Math.atan2(x, target.lat - p.lat) / D2R;
+        const d = Math.hypot(x, target.lat - p.lat) * 110540, up = Math.atan((target.height || 10) * .45 / d) / Math.PI;
+        viewer.setCenter([mod(.5 + (b - shown.compassAngle) / 360, 1), clamp(.5 - up, .3, .47)]); viewer.setZoom(1);
+      }
+      aim = null;
+    });
+    viewer.on("bearing", e => eyeMarker.setRotation(e.bearing));
+  }
+  viewer.resize(); viewer.activateComponent("keyboard");
+  aim = id;
+  viewer.moveTo(id).catch(e => { if (e?.name !== "CancelMapillaryError") toast("この写真を開けませんでした", 4000); });
+}
+function closeShot() {
+  if (!body.contains("street")) return;
+  body.remove("street"); $("hint").hidden = true; eyeMarker.remove(); viewer.deactivateComponent("keyboard");
+  for (const h of ["scrollZoom", "dragPan", "dragRotate", "doubleClickZoom", "keyboard", "touchZoomRotate"]) map[h].enable();
+  map.resize(); map.jumpTo(before); markStrip();
+}
+$("map").addEventListener("click", e => { if (body.contains("street")) { e.stopPropagation(); closeShot(); } }, true);
+
+// ------------------------------------------------------------ いま映っている写真を取り出す
+async function pixels(url) {
+  const r = await fetch(url); if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.blob();
+}
+// 360°写真：画面に見えている範囲を、元の解像度から普通の写真として切り出す
+async function cropPano(img) {
+  const el = $("street"), w = el.clientWidth, h = el.clientHeight, GX = 24, GY = 14;
+  const [bearing, vfov] = await Promise.all([viewer.getBearing(), viewer.getFieldOfView()]);
+  const fov = 2 * Math.atan(Math.tan(vfov * D2R / 2) * w / h) / D2R;
+  const grid = await Promise.all(Array.from({length: (GX + 1) * (GY + 1)}, (_, i) =>
+    viewer.unprojectToBasic([(i % (GX + 1)) / GX * w, Math.floor(i / (GX + 1)) / GY * h])));
+  if (grid.some(p => !p)) throw new Error("画面の範囲を読み取れません");
+  const dir = grid.map(([u, v]) => { const a = (u - .5) * 2 * Math.PI, b = (.5 - v) * Math.PI; return [Math.cos(b) * Math.sin(a), Math.sin(b), Math.cos(b) * Math.cos(a)]; });
+  const bmp = await createImageBitmap(await pixels(img.thumb_original_url)), SW = bmp.width, SH = bmp.height;
+  const sc = new OffscreenCanvas(SW, SH).getContext("2d", {willReadFrequently: true}); sc.drawImage(bmp, 0, 0);
+  const src = new Uint32Array(sc.getImageData(0, 0, SW, SH).data.buffer);
+  const W = Math.round(clamp(SW * fov / 360 * 1.2, 1280, 3200)), Hh = Math.round(W * h / w);
+  const cv = new OffscreenCanvas(W, Hh), g = cv.getContext("2d"), out = g.createImageData(W, Hh), dst = new Uint32Array(out.data.buffer);
+  for (let y = 0; y < Hh; y++) {
+    const gy = (y + .5) / Hh * GY, j = Math.min(GY - 1, gy | 0), fy = gy - j;
+    for (let x = 0; x < W; x++) {
+      const gx = (x + .5) / W * GX, i = Math.min(GX - 1, gx | 0), fx = gx - i, k = j * (GX + 1) + i;
+      const A = dir[k], B = dir[k + 1], C = dir[k + GX + 1], D = dir[k + GX + 2], a = (1 - fx) * (1 - fy), b = fx * (1 - fy), c = (1 - fx) * fy, d = fx * fy;
+      const vx = A[0] * a + B[0] * b + C[0] * c + D[0] * d, vy = A[1] * a + B[1] * b + C[1] * c + D[1] * d, vz = A[2] * a + B[2] * b + C[2] * c + D[2] * d;
+      const sx = mod((Math.atan2(vx, vz) / (2 * Math.PI) + .5) * SW - .5, SW), sy = clamp((.5 - Math.atan2(vy, Math.hypot(vx, vz)) / Math.PI) * SH - .5, 0, SH - 1);
+      const x0 = sx | 0, y0 = sy | 0, x1 = (x0 + 1) % SW, y1 = Math.min(SH - 1, y0 + 1), tx = sx - x0, ty = sy - y0;
+      const p = src[y0 * SW + x0], q = src[y0 * SW + x1], r = src[y1 * SW + x0], s = src[y1 * SW + x1];
+      const wa = (1 - tx) * (1 - ty), wb = tx * (1 - ty), wc = (1 - tx) * ty, wd = tx * ty;
+      const ch = o => ((p >>> o & 255) * wa + (q >>> o & 255) * wb + (r >>> o & 255) * wc + (s >>> o & 255) * wd + .5) | 0;
+      dst[y * W + x] = 0xff000000 | ch(16) << 16 | ch(8) << 8 | ch(0);
+    }
+  }
+  g.putImageData(out, 0, 0);
+  return {blob: await cv.convertToBlob({type: "image/jpeg", quality: .95}), W, H: Hh, bearing, fov};
+}
+async function grab() {
+  const [img] = await graph([shown.id]);
+  if (!img?.thumb_original_url) throw new Error("元の写真がありません");
+  const [lon, lat] = lonlatOf(img), pano = /spherical|equirect/.test(img.camera_type || "");
+  let blob, w = img.width, h = img.height, heading = headingOf(img), fov = 60, id = img.id;
+  if (pano) {
+    const c = await cropPano(img);
+    blob = c.blob; w = c.W; h = c.H; heading = mod(c.bearing, 360); fov = c.fov; id += "_" + Math.round(heading) % 360;
+  } else {
+    blob = await pixels(img.thumb_original_url);
+    const f = img.camera_parameters?.[0];
+    if (img.camera_type === "perspective" && f > .2 && f < 5) fov = 2 * Math.atan(w / (2 * f * Math.max(w, h))) / D2R;
+  }
+  return {blob, candidate: {id, lat, lon, alt: img.computed_altitude ?? null, heading: +heading.toFixed(2), fov: +fov.toFixed(2),
+    camera_type: pano ? "perspective" : img.camera_type, captured_at: new Date(img.captured_at).toISOString().slice(0, 10), width: w, height: h, sequence: img.sequence,
+    author: img.creator?.username || null, source: "mapillary", license: "CC BY-SA 4.0", page: `https://www.mapillary.com/app/?pKey=${img.id}`}};
+}
+let busy = false;
+async function take(fn) {
+  if (busy || !shown || !body.contains("street")) return;
+  busy = true;
+  if (!calm) $("flash").animate([{opacity: .7}, {opacity: 0}], 350);
+  try { await fn(); } catch (e) { toast("取得できませんでした（" + e.message + "）", 6000); }
+  busy = false;
+}
+const save = () => take(async () => {
+  const id = shown.id, {blob, candidate} = await grab();
+  const t = target ? {name: target.name, lat: target.lat, lon: target.lon, height: target.height} : {name: "その他", lat: candidate.lat, lon: candidate.lon, height: 10};
+  const r = await fetch("save", {method: "POST", headers: {"X-Meta": encodeURIComponent(JSON.stringify({candidate, target: t}))}, body: blob});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || "server.py で開いてください");
+  saved.add(id); markStrip(); toast(d.path + " に保存しました");
+});
+const copy = () => take(async () => {
+  const png = grab().then(async ({blob}) => {
+    const b = await createImageBitmap(blob), c = new OffscreenCanvas(b.width, b.height); c.getContext("2d").drawImage(b, 0, 0); return c.convertToBlob({type: "image/png"});
+  });
+  await navigator.clipboard.write([new ClipboardItem({"image/png": png})]);
+  toast("写真をコピーしました");
+});
+$("hSave").onclick = save; $("hCopy").onclick = copy; $("hBack").onclick = closeShot;
+addEventListener("keydown", e => {
+  if (e.key === "Escape") { if (body.contains("street")) closeShot(); else { $("more").hidden = true; document.activeElement?.blur(); } return; }
+  if (body.contains("street")) {
+    if (e.code === "Space") { e.preventDefault(); if (!e.repeat) save(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") { e.preventDefault(); copy(); }
+  } else if (document.activeElement !== $("q") && e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.metaKey && !e.altKey && !/[+=\-]/.test(e.key)) $("q").focus();   // 打ち始めたら検索
+}, true);
+addEventListener("keyup", e => { if (e.code === "Space" && body.contains("street")) e.preventDefault(); }, true);
+if (body.contains("globe")) $("q").focus({preventScroll: true});
+</script>
+</body>
+</html>
