@@ -1,6 +1,9 @@
 # 保存した写真（Mapillary の写真は CC BY-SA 4.0）
 refs/
 
+# この PC だけの設定（保存先）
+settings.json
+
 # Python
 __pycache__/
 *.pyc

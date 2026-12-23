@@ -4,11 +4,13 @@ RefEarth のローカルサーバー（標準ライブラリだけで動く）
     python server.py            → ブラウザで http://127.0.0.1:8137/ が開く
 
   - Mapillary のトークンは環境変数 MAPILLARY_TOKEN から読み、ページに渡す
-  - 保存した写真は refs/<場所の名前>/ に入り、candidates.json に撮影条件と出典が残る
+  - 保存した写真は <保存先>/<場所の名前>/ に入り、candidates.json に撮影条件と出典が残る
+  - 保存先は画面の「設定」で選ぶ（settings.json に覚える）。選ばなければ refs/
 """
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 import urllib.parse
@@ -20,6 +22,46 @@ PORT = 8137
 HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 MAX_BYTES = 80_000_000
 LOCK = threading.Lock()
+DIALOG = threading.Lock()
+SETTINGS = os.path.join(ROOT, "settings.json")
+PICKER = """
+import sys, tkinter as tk
+from tkinter import filedialog
+if sys.platform == "win32":
+    import ctypes
+    ctypes.windll.shcore.SetProcessDpiAwareness(1)
+w = tk.Tk(); w.withdraw(); w.attributes("-topmost", True); w.focus_force()
+p = filedialog.askdirectory(parent=w, title="RefEarth の保存先", initialdir=sys.argv[1])
+sys.stdout.buffer.write((p or "").encode("utf-8"))
+"""
+
+
+def custom_folder():
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            return json.load(f).get("folder") or None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def folder_info(**extra):
+    custom = custom_folder()
+    return {"folder": custom or os.path.join(ROOT, "refs"), "custom": bool(custom), **extra}
+
+
+def set_folder(path):
+    with open(SETTINGS, "w", encoding="utf-8") as f:
+        json.dump({"folder": path}, f, ensure_ascii=False, indent=1)
+
+
+def pick_folder():
+    """OS のフォルダー選択を開く。やめたときは空文字"""
+    start = folder_info()["folder"]
+    r = subprocess.run([sys.executable, "-c", PICKER, start if os.path.isdir(start) else ROOT], capture_output=True)
+    if r.returncode:
+        raise OSError("フォルダーを選ぶ画面を開けません")
+    path = r.stdout.decode("utf-8")
+    return os.path.normpath(path) if path else ""
 
 
 def folder_name(s):
@@ -56,14 +98,31 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.local():
             return self.reply(403, {"error": "forbidden"})
         if self.path == "/config.json":
-            return self.reply(200, {"token": os.environ.get("MAPILLARY_TOKEN", "")})
+            return self.reply(200, folder_info(token=os.environ.get("MAPILLARY_TOKEN", "")))
         super().do_GET()
+
+    def change_folder(self, action):
+        if action not in ("pick", "reset"):
+            return self.reply(400, {"error": "bad request"})
+        if not DIALOG.acquire(blocking=False):
+            return self.reply(409, {"error": "フォルダーを選ぶ画面がすでに開いています"})
+        try:
+            path = pick_folder() if action == "pick" else None
+            if path != "":
+                set_folder(path)
+            self.reply(200, folder_info(changed=path != ""))
+        except OSError as e:
+            self.reply(500, {"error": str(e)})
+        finally:
+            DIALOG.release()
 
     def do_POST(self):
         size = int(self.headers.get("Content-Length") or 0)
         if not self.local() or not self.headers.get("X-Meta"):
             self.close_connection = True
             return self.reply(403, {"error": "forbidden"})
+        if self.path == "/folder":
+            return self.change_folder(self.headers["X-Meta"])
         if self.path != "/save" or not 0 < size <= MAX_BYTES:
             self.close_connection = True
             return self.reply(400, {"error": "bad request"})
@@ -74,7 +133,8 @@ class Handler(SimpleHTTPRequestHandler):
             if not re.fullmatch(r"[\w-]{1,80}", cand["id"], re.A) or data[:2] != b"\xff\xd8":
                 return self.reply(400, {"error": "JPEG ではないか、ID が不正です"})
             name = folder_name(target["name"])
-            folder = os.path.join(ROOT, "refs", name)
+            info = folder_info()
+            folder = os.path.join(info["folder"], name)
             cand["file"] = cand["id"] + ".jpg"
             with LOCK:
                 os.makedirs(folder, exist_ok=True)
@@ -89,7 +149,7 @@ class Handler(SimpleHTTPRequestHandler):
                 with open(index + ".tmp", "w", encoding="utf-8") as f:
                     json.dump(doc, f, ensure_ascii=False, indent=1)
                 os.replace(index + ".tmp", index)
-            self.reply(200, {"path": f"refs/{name}/{cand['file']}"})
+            self.reply(200, {"path": os.path.join(folder, cand["file"]) if info["custom"] else f"refs/{name}/{cand['file']}"})
         except (KeyError, TypeError, ValueError, OSError) as e:
             self.reply(500, {"error": str(e)})
 

@@ -51,6 +51,31 @@ button{background:none;border:0;padding:0;cursor:pointer;text-align:left}
 #strip [aria-current=true]{box-shadow:0 0 0 3px var(--pin)}
 #strip .saved::after{content:"保存済み";position:absolute;right:6px;top:6px;padding:0 7px;border-radius:9px;background:var(--road);color:#04210f;font-size:11px;font-weight:600}
 
+/* 見た目 */
+#look{position:absolute;z-index:5;left:var(--gap);bottom:var(--gap);font-size:14px}
+.has-strip #look{bottom:calc(var(--strip) + var(--gap))}
+.globe #look,.street #look{display:none}
+#look summary{width:fit-content;padding:7px 14px;border-radius:18px;background:var(--panel);cursor:pointer;list-style:none;user-select:none}
+#look summary::-webkit-details-marker{display:none}
+#look summary:hover{background:#262c34}
+#look>div{position:absolute;left:0;bottom:44px;width:268px;padding:14px;border-radius:16px;background:var(--panel);box-shadow:0 8px 28px #0007}
+#look fieldset{position:relative;display:flex;margin:26px 0 0;padding:3px;border:0;border-radius:11px;background:#ffffff14}
+#look legend{position:absolute;top:-26px;left:0;padding:0;color:var(--mute);font-size:13px}
+#look fieldset label{flex:1;padding:6px 0;border-radius:8px;text-align:center;cursor:pointer}
+#look fieldset label:hover{background:#ffffff14}
+#look fieldset label:has(:checked){background:var(--ink);color:#14181d}
+#look fieldset label:has(:focus-visible){outline:2px solid var(--pin);outline-offset:2px}
+#look fieldset input{position:absolute;opacity:0;pointer-events:none}
+#look .line{display:flex;align-items:center;gap:10px;min-height:36px;cursor:pointer}
+#look .line input{accent-color:var(--pin)}
+#look [type=range]{flex:1;min-width:0}
+#dest{margin-top:8px;padding-top:10px;border-top:1px solid var(--line)}
+#dest small{display:block;color:var(--mute);font-size:13px}
+#folder{display:block;width:100%;margin-top:4px;padding:7px 10px;border-radius:9px;background:#ffffff14;overflow-wrap:anywhere}
+#folder:hover{background:#ffffff24}
+#unset{margin-top:6px;color:var(--mute);font-size:13px;text-decoration:underline}
+#look [type=checkbox]{width:17px;height:17px;margin:0}
+
 /* 案内と知らせ */
 #hint{position:absolute;z-index:5;right:var(--gap);bottom:var(--gap);display:flex;gap:4px;padding:4px;border-radius:12px;background:var(--panel);font-size:13px}
 .has-strip #hint{bottom:calc(var(--strip) + var(--gap))}
@@ -77,6 +102,26 @@ kbd{font:600 12px/1 inherit;font-family:inherit;padding:2px 6px;margin-right:6px
   <ul id="more" hidden></ul>
 </form>
 <div id="strip" aria-label="この場所が写っている写真" hidden></div>
+<details id="look">
+  <summary>設定</summary>
+  <div>
+    <fieldset>
+      <legend>建物</legend>
+      <label><input type="radio" name="bld" value="none">なし</label>
+      <label><input type="radio" name="bld" value="edge">輪郭</label>
+      <label><input type="radio" name="bld" value="glass">透過</label>
+      <label><input type="radio" name="bld" value="solid">全部</label>
+    </fieldset>
+    <label class="line" id="lAlpha">濃さ<input id="alpha" type="range" min="10" max="90" step="5"></label>
+    <label class="line"><input id="names" type="checkbox">地名</label>
+    <label class="line"><input id="trails" type="checkbox">写真のある道</label>
+    <div id="dest" hidden>
+      <small>保存先</small>
+      <button type="button" id="folder" title="クリックしてフォルダーを選ぶ"></button>
+      <button type="button" id="unset">既定の refs に戻す</button>
+    </div>
+  </div>
+</details>
 <div id="hint" hidden>
   <button id="hSave"><kbd>Space</kbd>保存</button>
   <button id="hCopy"><kbd>Ctrl+C</kbd>コピー</button>
@@ -108,7 +153,10 @@ function toast(msg, ms = 3500) {
 // ------------------------------------------------------------ トークン
 const TOKEN_KEY = "refviewer_mapillary_token";
 let TOKEN = "";
-try { TOKEN = (await (await fetch("config.json")).json()).token; } catch (e) {}
+try { const c = await (await fetch("config.json")).json(); TOKEN = c.token; showFolder(c); } catch (e) {}
+function showFolder(c) {   // 保存先（server.py が覚えている）
+  $("dest").hidden = !c.folder; $("folder").textContent = c.folder; $("unset").hidden = !c.custom;
+}
 if (!TOKEN) TOKEN = localStorage.getItem(TOKEN_KEY) || "";
 if (!TOKEN) {   // 環境変数が無いときだけ、検索欄をトークンの入力欄として使う
   $("q").placeholder = "Mapillary のアクセストークン（MLY|…）を貼り付け";
@@ -140,6 +188,7 @@ const map = new maplibregl.Map({
         tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"]},
       osm: {type: "vector", url: "https://tiles.openfreemap.org/planet"},
       mly: {type: "vector", tiles: [TILES], minzoom: 6, maxzoom: 14, attribution: '写真 © <a href="https://www.mapillary.com/">Mapillary</a> CC BY-SA'},
+      edge: {type: "geojson", data: {type: "FeatureCollection", features: []}},
       own: {type: "geojson", data: {type: "FeatureCollection", features: []}},
       pick: {type: "geojson", data: {type: "FeatureCollection", features: []}},
     },
@@ -148,9 +197,12 @@ const map = new maplibregl.Map({
       {id: "sat", type: "raster", source: "sat"},
       {id: "roads", type: "line", source: "mly", "source-layer": "sequence", minzoom: 11, layout: {"line-cap": "round", "line-join": "round"},
         paint: {"line-color": "#3ddc84", "line-opacity": ["interpolate", ["linear"], ["zoom"], 11, .35, 15, .6], "line-width": ["interpolate", ["linear"], ["zoom"], 11, .6, 18, 3]}},
+      {id: "bld-edge", type: "line", source: "osm", "source-layer": "building", minzoom: 14.5, layout: {visibility: "none"},
+        paint: {"line-color": "#fff", "line-opacity": .75, "line-width": ["interpolate", ["linear"], ["zoom"], 14.5, .4, 18, 1.6]}},
       {id: "bld", type: "fill-extrusion", source: "osm", "source-layer": "building", minzoom: 14.5, filter: ["!=", ["get", "hide_3d"], true],
         paint: {"fill-extrusion-color": "#d9dee3", "fill-extrusion-opacity": .38, "fill-extrusion-height": ["coalesce", ["get", "render_height"], 5], "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0]}},
       {id: "own", type: "fill-extrusion", source: "own", paint: {"fill-extrusion-color": "#ffcf3f", "fill-extrusion-opacity": .6, "fill-extrusion-height": ["get", "h"], "fill-extrusion-base": ["get", "base"]}},
+      {id: "edge", type: "fill-extrusion", source: "edge", layout: {visibility: "none"}, paint: {"fill-extrusion-color": "#ffcf3f", "fill-extrusion-height": ["get", "h"], "fill-extrusion-base": ["get", "base"]}},
       {id: "dots", type: "circle", source: "mly", "source-layer": "image", minzoom: 17,
         paint: {"circle-color": "#3ddc84", "circle-radius": ["interpolate", ["linear"], ["zoom"], 17, 2, 20, 6], "circle-pitch-alignment": "map"}},
       {id: "pick", type: "circle", source: "pick",
@@ -164,8 +216,60 @@ const map = new maplibregl.Map({
   },
 });
 map.addControl(new maplibregl.AttributionControl({compact: true}), "bottom-right");
+// 地図の準備が終わる前に渡されたデータは、準備ができたときに反映する
+let ready = false;
+const waiting = {};
+function put(id, features) {
+  const data = {type: "FeatureCollection", features};
+  if (ready) map.getSource(id).setData(data); else waiting[id] = data;
+}
+map.once("style.load", () => {
+  ready = true; applyLook();
+  for (const id in waiting) map.getSource(id).setData(waiting[id]);
+});
 new ResizeObserver(() => map.resize()).observe($("map"));
+// 読み込み中に変わった画面サイズは地図の内部に伝わらず、ピンやクリックの位置がずれる。食い違っていたら合わせ直す
+map.on("render", () => {
+  const el = map.getContainer();
+  if (ready && (map.transform.width !== el.clientWidth || map.transform.height !== el.clientHeight)) map.resize();
+});
 map.on("error", e => console.warn(e.error?.message));
+
+// ------------------------------------------------------------ 見た目（このブラウザに覚えておく）
+const LOOK_KEY = "refearth_look";
+const look = {bld: "glass", alpha: 40, names: true, trails: true};
+try { Object.assign(look, JSON.parse(localStorage.getItem(LOOK_KEY))); } catch (e) {}
+function applyLook() {
+  const show = (id, on) => map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
+  const body3d = look.bld === "glass" || look.bld === "solid", a = look.bld === "solid" ? 1 : look.alpha / 100;
+  show("bld", body3d); show("own", body3d); show("bld-edge", look.bld === "edge"); show("edge", look.bld === "edge");
+  map.setPaintProperty("bld", "fill-extrusion-opacity", a);
+  map.setPaintProperty("own", "fill-extrusion-opacity", Math.min(1, a + .2));   // 対象は少し濃く
+  for (const id of ["poi", "road", "town", "city", "country"]) show(id, look.names);
+  show("roads", look.trails); show("dots", look.trails);
+}
+document.querySelector(`#look [value="${look.bld}"]`)?.click();
+$("alpha").value = look.alpha; $("names").checked = look.names; $("trails").checked = look.trails; $("lAlpha").hidden = look.bld !== "glass";
+$("look").addEventListener("input", () => {
+  Object.assign(look, {bld: document.querySelector("#look [name=bld]:checked").value, alpha: +$("alpha").value, names: $("names").checked, trails: $("trails").checked});
+  $("lAlpha").hidden = look.bld !== "glass";
+  localStorage.setItem(LOOK_KEY, JSON.stringify(look));
+  if (ready) applyLook();
+});
+
+async function setFolder(action) {
+  if ($("folder").disabled) return;
+  $("folder").disabled = true;
+  if (action === "pick") toast("フォルダーを選ぶ画面を開いています…", 0);
+  try {
+    const r = await fetch("folder", {method: "POST", headers: {"X-Meta": action}}), d = await r.json();
+    if (!r.ok) throw new Error(d.error);
+    showFolder(d); toast(d.changed ? "保存先を変えました" : "保存先はそのままです");
+  } catch (e) { toast("保存先を変えられませんでした（" + e.message + "）", 6000); }
+  $("folder").disabled = false;
+}
+$("folder").onclick = () => setFolder("pick");
+$("unset").onclick = () => setFolder("reset");
 
 // 最初だけゆっくり回る地球
 let spin = !calm;
@@ -308,17 +412,35 @@ async function choose(t) {
   return out.filter(c => det[c.id]?.thumb_1024_url).map(c => ({...c, img: det[c.id]}))
     .filter(c => c.pano || angdiff(headingOf(c.img), c.az + 180) < 40);
 }
-function showOwn(t, own) {   // 対象の建物に色をつける
-  const kx = Math.cos(t.lat * D2R) * 111320;
-  map.getSource("own")?.setData({type: "FeatureCollection", features: own.filter(b => !b.hide).map(b => ({
-    type: "Feature", properties: {h: b.h + .5, base: b.base}, geometry: {type: "Polygon", coordinates: [b.ring.map(([x, y]) => [t.lon + x / kx, t.lat + y / 110540])]}}))});
+function showOwn(t, own) {   // 対象の建物に色をつける。輪郭表示用に、辺だけの細い立体も作る
+  const kx = Math.cos(t.lat * D2R) * 111320, fill = [], edge = [];
+  const add = (to, ring, h, base) => to.push({type: "Feature", properties: {h, base},
+    geometry: {type: "Polygon", coordinates: [ring.map(([x, y]) => [t.lon + x / kx, t.lat + y / 110540])]}});
+  for (const {ring, b, h, base, hide} of own) {
+    if (hide) continue;
+    add(fill, ring, h + .5, base);
+    const w = clamp(Math.max(b[2] - b[0], b[3] - b[1], h - base) * .006, .25, .9), n = ring.length - 1;   // 辺の太さの半分
+    for (let i = 0; i < n; i++) {
+      const [ax, ay] = ring[i], [bx, by] = ring[i + 1], [px, py] = ring[(i + n - 1) % n], d = Math.hypot(bx - ax, by - ay);
+      if (d < .05) continue;
+      const ux = (bx - ax) / d * w, uy = (by - ay) / d * w;
+      const bar = [[ax - ux - uy, ay - uy + ux], [bx + ux - uy, by + uy + ux], [bx + ux + uy, by + uy - ux], [ax - ux + uy, ay - uy - ux]];
+      bar.push(bar[0]);
+      add(edge, bar, h + w, Math.max(base, h - w)); add(edge, bar, base + w * 2, base);
+      // 曲線を細かく割った点には柱を立てず、はっきりした角だけに立てる
+      if (angdiff(Math.atan2(by - ay, bx - ax) / D2R, Math.atan2(ay - py, ax - px) / D2R) > 25)
+        add(edge, [[ax - w, ay - w], [ax + w, ay - w], [ax + w, ay + w], [ax - w, ay + w], [ax - w, ay - w]], h, base);
+    }
+  }
+  put("own", fill);
+  put("edge", edge);
 }
 const headingOf = i => i.computed_compass_angle ?? i.compass_angle ?? 0;
 const lonlatOf = i => (i.computed_geometry || i.geometry).coordinates;
 
 function drawPicks() {
-  map.getSource("pick")?.setData({type: "FeatureCollection", features: shots.map(c => ({
-    type: "Feature", properties: {id: c.id, hot: c.id === hot}, geometry: {type: "Point", coordinates: lonlatOf(c.img)}}))});
+  put("pick", shots.map(c => ({
+    type: "Feature", properties: {id: c.id, hot: c.id === hot}, geometry: {type: "Point", coordinates: lonlatOf(c.img)}})));
 }
 const saved = new Set();
 function drawStrip() {
@@ -534,7 +656,7 @@ const copy = () => take(async () => {
 });
 $("hSave").onclick = save; $("hCopy").onclick = copy; $("hBack").onclick = closeShot;
 addEventListener("keydown", e => {
-  if (e.key === "Escape") { if (body.contains("street")) closeShot(); else { $("more").hidden = true; document.activeElement?.blur(); } return; }
+  if (e.key === "Escape") { if (body.contains("street")) closeShot(); else { $("more").hidden = true; $("look").open = false; document.activeElement?.blur(); } return; }
   if (body.contains("street")) {
     if (e.code === "Space") { e.preventDefault(); if (!e.repeat) save(); }
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") { e.preventDefault(); copy(); }
