@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "refearth": {
+      "command": "python",
+      "args": ["mcp_server.py"],
+      "env": {"MAPILLARY_TOKEN": "${MAPILLARY_TOKEN:-}"}
+    }
+  }
+}

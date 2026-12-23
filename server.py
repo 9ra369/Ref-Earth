@@ -9,7 +9,6 @@ RefEarth のローカルサーバー（標準ライブラリだけで動く）
 """
 import json
 import os
-import re
 import subprocess
 import sys
 import threading
@@ -17,13 +16,14 @@ import urllib.parse
 import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+from refearth import store
+from refearth.store import folder_info, set_folder
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PORT = 8137
 HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 MAX_BYTES = 80_000_000
-LOCK = threading.Lock()
 DIALOG = threading.Lock()
-SETTINGS = os.path.join(ROOT, "settings.json")
 PICKER = """
 import sys, tkinter as tk
 from tkinter import filedialog
@@ -36,24 +36,6 @@ sys.stdout.buffer.write((p or "").encode("utf-8"))
 """
 
 
-def custom_folder():
-    try:
-        with open(SETTINGS, encoding="utf-8") as f:
-            return json.load(f).get("folder") or None
-    except (OSError, ValueError, AttributeError):
-        return None
-
-
-def folder_info(**extra):
-    custom = custom_folder()
-    return {"folder": custom or os.path.join(ROOT, "refs"), "custom": bool(custom), **extra}
-
-
-def set_folder(path):
-    with open(SETTINGS, "w", encoding="utf-8") as f:
-        json.dump({"folder": path}, f, ensure_ascii=False, indent=1)
-
-
 def pick_folder():
     """OS のフォルダー選択を開く。やめたときは空文字"""
     start = folder_info()["folder"]
@@ -62,13 +44,6 @@ def pick_folder():
         raise OSError("フォルダーを選ぶ画面を開けません")
     path = r.stdout.decode("utf-8")
     return os.path.normpath(path) if path else ""
-
-
-def folder_name(s):
-    s = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(s)).strip(" .")[:60].strip(" .")
-    if not s or re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", s):
-        s = "_" + s
-    return s
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -129,27 +104,10 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             data = self.rfile.read(size)
             meta = json.loads(urllib.parse.unquote(self.headers["X-Meta"]))
-            cand, target = meta["candidate"], meta["target"]
-            if not re.fullmatch(r"[\w-]{1,80}", cand["id"], re.A) or data[:2] != b"\xff\xd8":
-                return self.reply(400, {"error": "JPEG ではないか、ID が不正です"})
-            name = folder_name(target["name"])
-            info = folder_info()
-            folder = os.path.join(info["folder"], name)
-            cand["file"] = cand["id"] + ".jpg"
-            with LOCK:
-                os.makedirs(folder, exist_ok=True)
-                index = os.path.join(folder, "candidates.json")
-                doc = {"version": 1, "target": target, "candidates": []}
-                if os.path.exists(index):
-                    with open(index, encoding="utf-8") as f:
-                        doc = json.load(f)
-                with open(os.path.join(folder, cand["file"]), "wb") as f:
-                    f.write(data)
-                doc["candidates"] = [c for c in doc["candidates"] if c["id"] != cand["id"]] + [cand]
-                with open(index + ".tmp", "w", encoding="utf-8") as f:
-                    json.dump(doc, f, ensure_ascii=False, indent=1)
-                os.replace(index + ".tmp", index)
-            self.reply(200, {"path": os.path.join(folder, cand["file"]) if info["custom"] else f"refs/{name}/{cand['file']}"})
+            path = store.save(data, meta["candidate"], meta["target"])
+            if not folder_info()["custom"]:
+                path = os.path.relpath(path, store.ROOT).replace("\\", "/")
+            self.reply(200, {"path": path})
         except (KeyError, TypeError, ValueError, OSError) as e:
             self.reply(500, {"error": str(e)})
 
