@@ -19,6 +19,7 @@ Mapillary から、対象（塔・ビル）が写っていそうな写真を集�
 写真のライセンスは CC BY-SA 4.0（公開するときは出典表記と同じライセンスでの公開が必要）。
 """
 import argparse
+import datetime
 import json
 import math
 import os
@@ -120,7 +121,7 @@ def pick(images, lat, lon, height, dmin, dmax, sectors, per_sector, allow_pano=F
         cands.append({
             "id": str(img["id"]), "lat": ilat, "lon": ilon, "alt": img.get("computed_altitude"),
             "heading": round(head, 2), "fov": round(fov, 2), "camera_type": ctype,
-            "captured_at": time.strftime("%Y-%m-%d", time.gmtime(ts / 1000)) if ts else None,
+            "captured_at": (datetime.date(1970, 1, 1) + datetime.timedelta(milliseconds=ts)).isoformat() if ts else None,
             "width": w, "height": h, "sequence": img.get("sequence"),
             "dist": round(dist, 1), "azimuth": round((to_target + 180) % 360, 1), "off_axis": round(off, 1),
             "url": img.get("thumb_2048_url") or img.get("thumb_1024_url"),

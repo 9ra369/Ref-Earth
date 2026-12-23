@@ -1,7 +1,6 @@
 """写真を取り出す。360°写真は、対象のほうを向いた普通の写真として切り出す"""
 import io
 import math
-import time
 
 import numpy as np
 from PIL import Image
@@ -85,4 +84,5 @@ def full(shot, height, **view):
 
 
 def taken(img):
-    return time.strftime("%Y-%m-%d", time.gmtime(img["captured_at"] / 1000))
+    day = find.when(img.get("captured_at"))
+    return day.isoformat() if day else None

@@ -329,6 +329,14 @@ def details(ids):
 
 
 # ---------------------------------------------------------------- 写真を選ぶ
+def when(ms):
+    """撮影日時（ミリ秒）→ 日付。Windows の time.gmtime は 1970 年より前で落ちるので使わない"""
+    try:
+        return datetime.date(1970, 1, 1) + datetime.timedelta(milliseconds=ms)
+    except (OverflowError, TypeError):
+        return None
+
+
 def find(lat, lon, height=None, size=None, directions=8, per_direction=2, min_distance=None, max_distance=None,
          since_year=None, kind="any", exclude=()):
     try:
@@ -361,7 +369,8 @@ def find(lat, lon, height=None, size=None, directions=8, per_direction=2, min_di
             continue
         az = math.degrees(math.atan2(x, y)) % 360
         off = 0 if pano else angdiff(p.get("compass_angle") or 0, az + 180)
-        taken = time.gmtime(p["captured_at"] / 1000).tm_year
+        day = when(p.get("captured_at"))
+        taken = day.year if day else 1970   # 日付が不明なら、古い写真として後ろに回す
         if off > 28 or since_year and taken < since_year or any(inside(b["ring"], x, y) for b in own):
             continue
         cands.append({"id": str(p["id"]), "x": x, "y": y, "d": d, "az": az, "seq": p.get("sequence_id"), "pano": pano,
